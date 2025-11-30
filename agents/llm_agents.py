@@ -42,9 +42,9 @@ class LLMAgent(BaseAgent):
             # Call the GGUF model with optimized parameters
             response = self.llm_model.create_chat_completion(
                 messages=messages,
-                temperature=0.7,  # 增加温度以获得更多样化的输出
+                temperature=0.7,  # Increase the temperature to get more diverse outputs.
                 max_tokens=2048,
-                stop=["</s>"],  # 简化停止标记
+                stop=["</s>"], 
                 repeat_penalty=1.1,
                 top_p=0.95
             )
@@ -231,4 +231,5 @@ class ReportAgent(LLMAgent):
 
         report_text = self.query_llm(system_prompt, user_prompt)
         self.log(f"Generated Report:\n{report_text}")
+
         return report_text
