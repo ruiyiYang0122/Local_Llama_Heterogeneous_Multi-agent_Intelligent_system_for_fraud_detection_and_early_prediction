@@ -14,27 +14,6 @@ The project provides two primary modes of operation:
 1.  **Interactive Web Demo:** A Flask application to analyze a single transaction by its row index and review the full agent debate.
 2.  **Batch Evaluation Script:** A command-line tool to process a batch of transactions from the test set, compare local LLM predictions against the ground truth (`fraud` column), and calculate an overall accuracy score.
 
-## Features
-
--   **Local LLM Inference:** Runs entirely on `llama.cpp` and GGUF models. No data is uploaded to external APIs, ensuring data privacy.
--   **Multi-Agent Debate:** Utilizes a `CoordinatorAgent` to form a hypothesis, a `ReviewerAgent` to play "devil's advocate" and critique it, and a final synthesis step to produce a robust decision.
--   **Explainable AI (XAI):** The final output is not just a prediction, but the entire natural-language dialogue between the agents, showing *why* a transaction was flagged.
--   **Flexible Data Analysis:** The `FeatureAgent` is designed to build contextual evidence (e.g., "average customer spending," "merchant fraud rate") from a training dataset to inform the LLM agents.
--   **Dual-Mode Operation:**
-    -   *Web UI* for qualitative, deep-dive analysis of individual cases.
-    -   *Batch Script* for quantitative performance evaluation (accuracy) across a dataset.
-
-## System Architecture & Agent Flow
-
-The analysis of a single transaction follows this 6-step orchestration managed by `main.py` (requires local model loading):
-
-1.  **(FA) Load Data:** The `FeatureAgent` (FA) loads the pre-processed `.parquet` training and test data samples into memory.
-2.  **(FA) Build Evidence Package:** The system requests analysis for a specific transaction index. The `FA` retrieves the target transaction and builds a "Contextual Evidence" package by analyzing the `customer` and `merchant` history from the training data.
-3.  **(CA) Form Hypothesis:** The `CoordinatorAgent` (CA) receives the evidence package and uses the local LLM to form an initial risk hypothesis.
-4.  **(ReA) Critique Hypothesis:** The `ReviewerAgent` (ReA) receives both the evidence and the CA's hypothesis. Its system prompt instructs it to be skeptical, find flaws or mitigating factors, and produce a written critique.
-5.  **(CA) Synthesize Decision:** The `CA` receives the `ReA`'s critique. It uses the LLM a final time to synthesize its initial hypothesis and the critique into a balanced, final decision.
-6.  **(RA) Generate Report:** (Web Demo only) The `ReportAgent` (RA) formats the final decision and key evidence into a clean Markdown report for the UI.
-
 ---
 
 ## Setup and Installation
@@ -159,3 +138,4 @@ This mode is for quantitative analysis to calculate accuracy.
     -   This is normal, especially if running on CPU. Using a GPU environment is recommended.
 -   **`Index out of range`**
     -   Ensure the index you entered is within the range of rows in `new_test.csv` and that you have run `preprocess.py`.
+
