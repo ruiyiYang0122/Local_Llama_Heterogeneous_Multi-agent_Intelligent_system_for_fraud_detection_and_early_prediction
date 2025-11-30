@@ -2,6 +2,7 @@
 
 - Dataset Source: https://www.kaggle.com/datasets/ealaxi/banksim1/data
 - Llama Model source: https://huggingface.co/meta-llama
+- Last version (private, API version): https://github.com/huitusama/Heterogeneous_Multi-Agent_Intelligent_System_for_Fraud_Detection_and_Early_Prediction.git
 
 This project implements a Heterogeneous Multi-Agent System (MAS) for analyzing financial transactions to detect fraud. The system uses a "debate" framework where different AI agents collaborate to analyze a transaction, challenge initial findings, and reach a synthesized conclusion.
 
@@ -141,5 +142,6 @@ This mode is for quantitative analysis to calculate accuracy.
     -   This is normal, especially if running on CPU. Using a GPU environment is recommended.
 -   **`Index out of range`**
     -   Ensure the index you entered is within the range of rows in `new_test.csv` and that you have run `preprocess.py`.
+
 
 
