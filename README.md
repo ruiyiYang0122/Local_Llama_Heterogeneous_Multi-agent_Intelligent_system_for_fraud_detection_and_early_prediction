@@ -1,5 +1,8 @@
 # Heterogeneous Multi-Agent System for Fraud Detection (Local LLM Version)
 
+- Dataset Source: https://www.kaggle.com/datasets/ealaxi/banksim1/data
+- Llama Model source: https://huggingface.co/meta-llama
+
 This project implements a Heterogeneous Multi-Agent System (MAS) for analyzing financial transactions to detect fraud. The system uses a "debate" framework where different AI agents collaborate to analyze a transaction, challenge initial findings, and reach a synthesized conclusion.
 
 **Major Update:** This version has been optimized for local privacy and offline execution. The core inference engine has been replaced from the OpenAI API to a locally running **Llama-Pro-8B (GGUF)** model.
@@ -138,4 +141,5 @@ This mode is for quantitative analysis to calculate accuracy.
     -   This is normal, especially if running on CPU. Using a GPU environment is recommended.
 -   **`Index out of range`**
     -   Ensure the index you entered is within the range of rows in `new_test.csv` and that you have run `preprocess.py`.
+
 
