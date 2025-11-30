@@ -62,7 +62,7 @@ The project provides two primary modes of operation:
     pip install -r requirements.txt
     ```
 
-### 3. Model Preparation (Crucial Step)
+### 3. Model Preparation
 
 The system code is hardcoded to look for a specific model path. You must download the model and place it correctly.
 
@@ -142,6 +142,7 @@ This mode is for quantitative analysis to calculate accuracy.
     -   This is normal, especially if running on CPU. Using a GPU environment is recommended.
 -   **`Index out of range`**
     -   Ensure the index you entered is within the range of rows in `new_test.csv` and that you have run `preprocess.py`.
+
 
 
 
