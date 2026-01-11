@@ -1,6 +1,8 @@
 # File: agents/llm_agents.py
 import json
 import pandas as pd
+import os
+import numpy as np
 from agents.base_agent import BaseAgent
 
 
@@ -24,6 +26,10 @@ class LLMAgent(BaseAgent):
     def query_llm(self, system_prompt, user_prompt):
         """
         Sends a query to the local GGUF model.
+
+        NOTE:
+        LLaMA-Pro-8B-GGUF is a BASE model (no chat template),
+        so we use plain text completion instead of chat completion.
         """
         if not self.llm_model:
             error_msg = "ERROR: No LLM model available!"
@@ -33,50 +39,58 @@ class LLMAgent(BaseAgent):
         try:
             self.log("Querying LOCAL GGUF model...")
 
-            # Format messages for llama-cpp-python
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ]
-
-            # Call the GGUF model with optimized parameters
-            response = self.llm_model.create_chat_completion(
-                messages=messages,
-                temperature=0.7,  # Increase the temperature to get more diverse outputs.
-                max_tokens=2048,
-                stop=["</s>"], 
-                repeat_penalty=1.1,
-                top_p=0.95
+            # ---- Build a simple, stable prompt for base models ----
+            prompt = (
+                    "### System\n"
+                    + (system_prompt or "").strip()
+                    + "\n\n### User\n"
+                    + (user_prompt or "").strip()
+                    + "\n\n### Assistant\n"
             )
 
-            # Extract content
-            content = response['choices'][0]['message']['content'].strip()
-            finish_reason = response['choices'][0].get('finish_reason', 'unknown')
+            # Stop tokens: prevent the model from starting a new section
+            stop_tokens_env = os.getenv("LLAMA_STOP_TOKENS", "</s>,### System,### User,### Assistant")
+            stop_tokens = [t.strip() for t in stop_tokens_env.split(",") if t.strip()]
 
-            # Check 1: Truncation warning
-            if finish_reason == 'length':
+            def call_model(temperature: float):
+                return self.llm_model.create_completion(
+                    prompt=prompt,
+                    temperature=temperature,
+                    max_tokens=2048,
+                    stop=stop_tokens,
+                    repeat_penalty=1.1,
+                    top_p=0.95,
+                )
+
+            # First attempt
+            response = call_model(0.7)
+
+            choice = response.get("choices", [{}])[0]
+            content = (choice.get("text") or "").strip()
+            finish_reason = choice.get("finish_reason", "unknown")
+
+            # If too short, retry with lower temperature (still with stop tokens)
+            if len(content) < 20:
+                self.log("WARNING: Response too short; retrying with lower temperature.")
+                response = call_model(0.2)
+                choice = response.get("choices", [{}])[0]
+                content = (choice.get("text") or "").strip()
+                finish_reason = choice.get("finish_reason", "unknown")
+
+            if finish_reason == "length":
                 self.log("WARNING: Response truncated due to max_tokens limit!")
 
-            # Check 2: Model outputted prompt template
-            if "[INST]" in content or "<<SYS>>" in content:
-                error_msg = "ERROR: Model outputted prompt template instead of generating content!"
+            if not content:
+                error_msg = "ERROR: Empty response from model!"
                 self.log(error_msg)
                 raise RuntimeError(error_msg)
 
-            # Check 3: Too short response
             if len(content) < 20:
                 error_msg = f"ERROR: Response too short ({len(content)} chars)!"
                 self.log(error_msg)
                 self.log(f"Generated content: {content}")
                 raise RuntimeError(error_msg)
 
-            # Check 4: Empty response
-            if not content:
-                error_msg = "ERROR: Empty response from model!"
-                self.log(error_msg)
-                raise RuntimeError(error_msg)
-
-            # Success!
             return content
 
         except Exception as e:
@@ -216,7 +230,18 @@ class ReportAgent(LLMAgent):
             "past_fraud": context_ev.get('past_fraud_count_for_customer', 0)
         }
 
-        evidence_str = json.dumps(key_evidence, indent=2)
+        #evidence_str = json.dumps(key_evidence, indent=2)
+        def _json_default(o):
+            # numpy/pandas numeric types -> python native types
+            if isinstance(o, (np.integer,)):
+                return int(o)
+            if isinstance(o, (np.floating,)):
+                return float(o)
+            if isinstance(o, (np.ndarray,)):
+                return o.tolist()
+            return str(o)
+
+        evidence_str = json.dumps(key_evidence, indent=2, default=_json_default)
 
         system_prompt = (
             "You are writing a brief fraud analysis report. "
