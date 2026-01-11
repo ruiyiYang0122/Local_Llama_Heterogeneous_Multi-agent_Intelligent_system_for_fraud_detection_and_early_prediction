@@ -27,6 +27,62 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 
+def format_dialogue_to_text(dialogue) -> str:
+    """
+    Convert recorder.dialogue (likely a list of dicts) into a human-readable transcript.
+    Safe for CSV: pandas will quote multiline strings automatically.
+    """
+    if dialogue is None:
+        return ""
+
+    # If already a string, return as-is
+    if isinstance(dialogue, str):
+        return dialogue.strip()
+
+    # If it's a dict, try common patterns
+    if isinstance(dialogue, dict):
+        # Sometimes stored under a key like "dialogue" or "logs"
+        for k in ("dialogue", "dialogue_log", "logs", "history"):
+            if k in dialogue and isinstance(dialogue[k], list):
+                dialogue = dialogue[k]
+                break
+        else:
+            # fallback
+            return str(dialogue)
+
+    # If it's a list/iterable of entries
+    if isinstance(dialogue, list):
+        lines = []
+        for item in dialogue:
+            if isinstance(item, dict):
+                # Try to pick useful fields with broad compatibility
+                ts = item.get("timestamp") or item.get("time") or item.get("ts") or ""
+                agent = item.get("agent") or item.get("agent_id") or item.get("speaker") or item.get("role") or ""
+                name = item.get("name") or item.get("agent_name") or ""
+                level = item.get("level") or item.get("type") or item.get("tag") or ""
+                msg = item.get("message") or item.get("content") or item.get("text") or ""
+
+                header_parts = []
+                if ts:
+                    header_parts.append(str(ts))
+                if agent:
+                    header_parts.append(str(agent))
+                if name and str(name) not in str(agent):
+                    header_parts.append(str(name))
+                if level:
+                    header_parts.append(str(level))
+
+                header = "[" + " | ".join(header_parts) + "]" if header_parts else "[LOG]"
+                lines.append(f"{header} {str(msg).strip()}")
+            else:
+                lines.append(str(item).strip())
+
+        return "\n".join([l for l in lines if l])
+
+    # fallback
+    return str(dialogue).strip()
+
+
 # --- 2. GGUF Model Loading (Same logic as app.py) ---
 
 def load_local_model(model_path):
@@ -158,7 +214,8 @@ def run_batch_evaluation():
                 "predicted_label": predicted_fraud_label,
                 "is_correct": is_correct,
                 "final_decision_text": final_decision,
-                "full_dialogue_json": json.dumps(dialogue)
+                #"full_dialogue_json": json.dumps(dialogue)
+                "full_dialogue": format_dialogue_to_text(dialogue)
             })
 
         except Exception as e:
@@ -166,7 +223,8 @@ def run_batch_evaluation():
 
     # --- Step 4: Save results and print report ----
     if not results_list:
-        logger.error(f"Critical error processing index {i}: {e}", exc_info=True)
+        logger.error("No successful results generated. Check model output or logs above.")
+        logger.error("No successful results generated. Check model output or logs above.")
         return
 
     df_results = pd.DataFrame(results_list)
