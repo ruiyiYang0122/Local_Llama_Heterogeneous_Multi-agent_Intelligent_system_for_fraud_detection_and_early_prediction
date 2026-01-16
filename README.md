@@ -144,5 +144,20 @@ This mode is for quantitative analysis to calculate accuracy.
     -   Ensure the index you entered is within the range of rows in `new_test.csv` and that you have run `preprocess.py`.
 
 
+# Notes for me
+
+Command using pycharm (version 1):
+.\venv\Scripts\python.exe .\training\scripts\train_lora.py `
+  --use_4bit `
+  --max_seq_len 1024 `
+  --train_file .\training\data\sft_analyst.jsonl `
+  --output_dir .\training\output\analyst_lora `
+  --epochs 1 `
+  --lr 2e-4 `
+  --batch_size 1 `
+  --grad_accum 32
+
+
+
 
 
