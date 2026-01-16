@@ -147,6 +147,8 @@ This mode is for quantitative analysis to calculate accuracy.
 # Notes for me
 
 Command using pycharm (version 1):
+
+```bash
 .\venv\Scripts\python.exe .\training\scripts\train_lora.py `
   --use_4bit `
   --max_seq_len 1024 `
@@ -156,6 +158,8 @@ Command using pycharm (version 1):
   --lr 2e-4 `
   --batch_size 1 `
   --grad_accum 32
+```
+
 
 
 
