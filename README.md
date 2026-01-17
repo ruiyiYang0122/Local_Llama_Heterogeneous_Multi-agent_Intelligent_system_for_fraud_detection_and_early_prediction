@@ -157,9 +157,10 @@ Command using pycharm for analyst (version 1):
   --epochs 1 `
   --lr 2e-4 `
   --batch_size 1 `
-  --grad_accum 32
+  --grad_accum 32 `
   --eval_file .\training\data\sft_analyst_valid.jsonl
 ```
+
 
 
 
