@@ -130,7 +130,7 @@ def make_skeptic_target(evidence: Dict[str, Any], analyst_hypothesis: str) -> st
     return "\n".join(lines)
 
 
-def build_dataset(num_samples: int = 5000, seed: int = 42):
+def build_dataset(num_samples: int = 5000, seed: int = 42, valid_ratio: float = 0.1):
     random.seed(seed)
 
     recorder = DummyRecorder()
@@ -147,38 +147,52 @@ def build_dataset(num_samples: int = 5000, seed: int = 42):
     # Sample transaction IDs from df_test_sample index
     all_ids = list(df_test.index)
     sample_ids = random.sample(all_ids, min(num_samples, len(all_ids)))
+    random.shuffle(sample_ids)
 
-    analyst_path = os.path.join(OUT_DIR, "sft_analyst.jsonl")
-    skeptic_path = os.path.join(OUT_DIR, "sft_skeptic.jsonl")
+    # Split into train/valid
+    split = int(len(sample_ids) * (1 - valid_ratio))
+    train_ids = sample_ids[:split]
+    valid_ids = sample_ids[split:]
 
-    with open(analyst_path, "w", encoding="utf-8") as fa_out, open(skeptic_path, "w", encoding="utf-8") as sk_out:
-        for tx_id in sample_ids:
-            evidence = fa.get_transaction_analysis(tx_id)
-            ev_text = evidence_to_text(evidence)
+    analyst_train_path = os.path.join(OUT_DIR, "sft_analyst_train.jsonl")
+    analyst_valid_path = os.path.join(OUT_DIR, "sft_analyst_valid.jsonl")
+    skeptic_train_path = os.path.join(OUT_DIR, "sft_skeptic_train.jsonl")
+    skeptic_valid_path = os.path.join(OUT_DIR, "sft_skeptic_valid.jsonl")
 
-            # Analyst sample
-            analyst_input = (
-                "You are a fraud risk analyst. Based only on the evidence below, "
-                "produce Risk Level, Confidence (0-10), and a short justification.\n\n"
-                + ev_text
-            )
-            analyst_output = make_analyst_target(evidence)
-            fa_out.write(json.dumps({"input": analyst_input, "output": analyst_output}, ensure_ascii=False) + "\n")
+    def write_split(id_list, analyst_path, skeptic_path):
+        with open(analyst_path, "w", encoding="utf-8") as fa_out, open(skeptic_path, "w", encoding="utf-8") as sk_out:
+            for tx_id in id_list:
+                evidence = fa.get_transaction_analysis(tx_id)
+                ev_text = evidence_to_text(evidence)
 
-            # Skeptic sample (uses Analyst hypothesis as input)
-            skeptic_input = (
-                "You are a skeptical reviewer. Critique the analyst hypothesis using the evidence.\n\n"
-                "Evidence:\n"
-                + ev_text
-                + "\n\nAnalyst Hypothesis:\n"
-                + analyst_output
-            )
-            skeptic_output = make_skeptic_target(evidence, analyst_output)
-            sk_out.write(json.dumps({"input": skeptic_input, "output": skeptic_output}, ensure_ascii=False) + "\n")
+                # Analyst sample
+                analyst_input = (
+                    "You are a fraud risk analyst. Based only on the evidence below, "
+                    "produce Risk Level, Confidence (0-10), and a short justification.\n\n"
+                    + ev_text
+                )
+                analyst_output = make_analyst_target(evidence)
+                fa_out.write(json.dumps({"input": analyst_input, "output": analyst_output}, ensure_ascii=False) + "\n")
 
-    print(f"Saved: {analyst_path}")
-    print(f"Saved: {skeptic_path}")
+                # Skeptic sample (uses Analyst hypothesis as input)
+                skeptic_input = (
+                    "You are a skeptical reviewer. Critique the analyst hypothesis using the evidence.\n\n"
+                    "Evidence:\n"
+                    + ev_text
+                    + "\n\nAnalyst Hypothesis:\n"
+                    + analyst_output
+                )
+                skeptic_output = make_skeptic_target(evidence, analyst_output)
+                sk_out.write(json.dumps({"input": skeptic_input, "output": skeptic_output}, ensure_ascii=False) + "\n")
 
+    write_split(train_ids, analyst_train_path, skeptic_train_path)
+    write_split(valid_ids, analyst_valid_path, skeptic_valid_path)
+
+    print(f"Saved: {analyst_train_path}")
+    print(f"Saved: {analyst_valid_path}")
+    print(f"Saved: {skeptic_train_path}")
+    print(f"Saved: {skeptic_valid_path}")
+    print(f"Train size: {len(train_ids)} | Valid size: {len(valid_ids)} | valid_ratio={valid_ratio}")
 
 if __name__ == "__main__":
     build_dataset(num_samples=5000)
