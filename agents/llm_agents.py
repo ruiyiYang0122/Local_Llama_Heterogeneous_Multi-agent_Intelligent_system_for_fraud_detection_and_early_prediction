@@ -140,27 +140,57 @@ class CoordinatorAgent(LLMAgent):
         self.log(f"Generated Hypothesis: {summary}")
         return summary
 
-    def synthesize_decision(self, hypothesis, critique):
+    def synthesize_decision(self, hypothesis, critique, round_num=1):
         """
-        Forms final decision by synthesizing hypothesis and critique.
+        综合初始假设和审查意见，形成最终决定（带有多轮对抗硬化逻辑）。
         """
-        self.log("Received critique. Synthesizing final decision...")
+        self.log(f"Synthesizing decision for Round {round_num}...")
 
+        # 1. 强化系统提示词：使用严格的任务框架
         system_prompt = (
-            "You are making a final fraud risk decision. "
-            "Consider both the initial hypothesis and the critique. "
-            "Provide a balanced final risk level and confidence score."
+            "You are a Senior Fraud Investigator. Your goal is to reach a final verdict by evaluating a hypothesis against a critique.\n"
+            "STRICT OPERATIONAL RULES:\n"
+            "1. Analyze if the critique provides valid data-driven evidence. If so, you MUST adjust the risk assessment.\n"
+            "2. Do not repeat the input text, labels, or instructions in your response.\n"
+            "3. Provide your response in the specified format only.\n"
+            "4. If all concerns are addressed and the decision is final, end with the token: CONSENSUS_REACHED"
         )
 
+        # 2. 强化用户提示词：明确数据边界，防止模型混淆
         user_prompt = (
-            f"Initial Assessment:\n{hypothesis}\n\n"
-            f"Critical Review:\n{critique}\n\n"
-            f"Provide your final decision in one paragraph."
+            f"### DEBATE_ROUND: {round_num}\n"
+            f"### PREVIOUS_ASSESSMENT:\n{hypothesis}\n\n"
+            f"### SKEPTIC_CRITIQUE:\n{critique}\n\n"
+            "### TASK:\n"
+            "Review the critique. Update the fraud risk level if necessary. Justify your choice briefly.\n\n"
+            "### RESPONSE_FORMAT:\n"
+            "REASONING: [Your logical analysis of the critique]\n"
+            "FINAL_VERDICT: [Fraud/Not Fraud]\n"
+            "RISK_LEVEL: [Low/Medium/High/Critical]\n"
+            "STATUS: [Type 'CONSENSUS_REACHED' if no further debate is needed]"
         )
 
-        final_decision = self.query_llm(system_prompt, user_prompt)
-        self.log(f"Synthesized Decision: {final_decision}")
-        return final_decision
+        try:
+            # 3. 调用 LLM，使用低采样温度（0.1）保证决策稳定性
+            # 注意：如果 query_llm 内部没处理 stop tokens，建议在此处传入或确保基类已配置
+            raw_content = self.query_llm(system_prompt, user_prompt)
+
+            # 4. 后处理硬化逻辑：防止模型复读 Prompt 或输出多余模块
+            # 截断任何尝试输出新标记（如 ###）的行为
+            clean_content = raw_content.split("###")[0].strip()
+
+            # 5. 强制逻辑门控：第一轮禁止直接达成共识（可选，取决于你是否想强制进行第二轮）
+            if round_num == 1 and "CONSENSUS_REACHED" in clean_content.upper():
+                # 移除共识标记，强迫 Reviewer 在下一轮继续寻找漏洞
+                clean_content = clean_content.replace("CONSENSUS_REACHED", "").strip()
+                self.log("Consensus reached too early in Round 1; forcing further debate.")
+
+            self.log(f"Synthesized Decision (Round {round_num}) complete.")
+            return clean_content
+
+        except Exception as e:
+            self.log(f"Error during decision synthesis: {e}")
+            return f"Error in synthesis: {str(e)}"
 
 
 # 3. --- Reviewer Agent ---
@@ -172,7 +202,7 @@ class ReviewerAgent(LLMAgent):
     def __init__(self, recorder, llm_model):
         super().__init__("ReA", "ReviewerAgent", "LLM-based (Debater)", recorder, llm_model)
 
-    def critique_hypothesis(self, evidence_package, hypothesis_text):
+    def critique_hypothesis(self, evidence_package, hypothesis_text, round_num=1):
         """
         Critiques the initial hypothesis.
         """
@@ -187,20 +217,21 @@ class ReviewerAgent(LLMAgent):
         context_str = json.dumps(context_serializable, indent=2, default=str)
 
         system_prompt = (
-            "You are a skeptical fraud analyst reviewing another analyst's assessment. "
-            "Challenge the hypothesis by finding weaknesses or alternative explanations. "
-            "Be direct and concise."
+            "You are a Skeptical Fraud Auditor. Your goal is to find logical holes in the Coordinator's decision.\n"
+            "STRICT RULES:\n"
+            "1. Look for anomalies in 'Contextual Evidence' (e.g., amount vs. average, merchant fraud rates).\n"
+            "2. Be brief, blunt, and data-driven.\n"
+            "3. NEVER agree with the Coordinator. Always find one potential risk."
         )
 
         user_prompt = (
-            f"Evidence:\n{raw_data_str}\n\n"
-            f"Context:\n{context_str}\n\n"
-            f"Initial Hypothesis:\n{hypothesis_text}\n\n"
-            f"Provide your critical review."
+            f"### TRANSACTION_DATA\n{raw_data_str}\n\n"
+            f"### HISTORICAL_CONTEXT\n{context_str}\n\n"
+            f"### COORDINATOR_HYPOTHESIS\n{hypothesis_text}\n\n"
+            "### TASK\nIdentify one specific data-driven reason why the hypothesis above could be WRONG."
         )
 
         critique = self.query_llm(system_prompt, user_prompt)
-        self.log(f"Generated Critique: {critique}")
         return critique
 
 
@@ -244,17 +275,22 @@ class ReportAgent(LLMAgent):
         evidence_str = json.dumps(key_evidence, indent=2, default=_json_default)
 
         system_prompt = (
-            "You are writing a brief fraud analysis report. "
-            "Use simple Markdown formatting. Keep it concise."
+            "You are a Professional Scribe. Summarize the MAS debate results into a Markdown report.\n"
+            "RULES:\n"
+            "1. Use simple Markdown headers.\n"
+            "2. Be objective. Do not add information that was not in the decision.\n"
+            "3. No conversational filler (e.g., 'In this report...', 'I hope this helps')."
         )
 
         user_prompt = (
-            f"Final Decision:\n{final_decision}\n\n"
-            f"Key Evidence:\n{evidence_str}\n\n"
-            f"Write a brief report with risk level and 2-3 sentence summary."
+            f"### FINAL_DECISION_DATA\n{final_decision}\n\n"
+            f"### KEY_EVIDENCE\n{evidence_str}\n\n"
+            "### REPORT_TEMPLATE\n"
+            "## Fraud Risk Report\n"
+            "- **Risk Level**: [Low/Med/High]\n"
+            "- **Final Verdict**: [Summary]\n"
+            "- **Reasoning**: [2-3 sentences based on the debate]"
         )
 
         report_text = self.query_llm(system_prompt, user_prompt)
-        self.log(f"Generated Report:\n{report_text}")
-
         return report_text
