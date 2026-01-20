@@ -161,6 +161,12 @@ Command using pycharm for analyst (version 1):
   --eval_file .\training\data\sft_analyst_valid.jsonl
 ```
 
+pip install
+
+```bash
+ .\venv\Scripts\python.exe -m  pip install matplotlib 
+```
+
 
 
 
