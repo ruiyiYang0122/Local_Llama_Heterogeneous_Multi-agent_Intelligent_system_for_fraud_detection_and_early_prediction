@@ -3,11 +3,13 @@ import os
 import sys
 import json
 import random
-from typing import Dict, Any, Tuple
-os.chdir('D:\graduation_project\Local_Llama_Heterogeneous_Multi-agent_Intelligent_system_for_fraud_detection_and_early_prediction')
+import re
+from typing import Dict, Any, Tuple, List
+
+# --------- Your original setup ----------
+os.chdir(r'D:\graduation_project\Local_Llama_Heterogeneous_Multi-agent_Intelligent_system_for_fraud_detection_and_early_prediction')
 print("CWD:", os.getcwd())
 
-# --- Ensure project root is in sys.path (so "agents.*" imports work) ---
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(THIS_DIR, "..", ".."))
 if PROJECT_ROOT not in sys.path:
@@ -25,27 +27,60 @@ class DummyRecorder:
         pass
 
 
-def evidence_to_text(evidence: Dict[str, Any]) -> str:
-    """
-    Convert FeatureAgent evidence_package -> stable text format.
-    evidence_package = {
-        "target_transaction": dict,
-        "contextual_evidence": dict
+# =========================
+# Diversity helpers
+# =========================
+def _fmt_float(x, nd=3):
+    try:
+        return f"{float(x):.{nd}f}"
+    except Exception:
+        return str(x)
+
+def _maybe(x, default="N/A"):
+    return default if x is None else x
+
+def _choice(xs: List[str]) -> str:
+    return random.choice(xs)
+
+def _shuffle_lines(lines: List[str]) -> List[str]:
+    lines = lines[:]
+    random.shuffle(lines)
+    return lines
+
+def _syn(key: str) -> str:
+    table = {
+        "Transaction Evidence": ["Transaction Evidence", "Evidence Summary", "Observed Transaction", "Record Snapshot"],
+        "customer": ["customer", "customer_id", "client", "user"],
+        "merchant": ["merchant", "merchant_id", "vendor", "shop"],
+        "amount": ["amount", "transaction_amount", "value", "payment"],
+        "category": ["category", "type", "mcc"],
+        "fraud": ["fraud", "label", "is_fraud"],
+        "context": ["Context", "Contextual Signals", "History Features", "Derived Features"],
     }
+    return random.choice(table.get(key, [key]))
+
+
+def evidence_to_text_diverse(evidence: Dict[str, Any], style: int = 0) -> str:
+    """
+    Convert evidence_package -> less templated text
+    style controls formatting
     """
     tx = evidence.get("target_transaction", {}) or {}
     ctx = evidence.get("contextual_evidence", {}) or {}
 
-    lines = []
-    lines.append("Transaction Evidence:")
-
-    # Core target tx fields (these exist in your parquet: customer, merchant, amount, category, fraud)
+    # core target tx fields
     preferred_tx_keys = ["customer", "merchant", "amount", "category", "fraud"]
+    tx_lines = []
     for k in preferred_tx_keys:
         if k in tx:
-            lines.append(f"- {k}: {tx.get(k)}")
+            kk = _syn(k)
+            v = tx.get(k)
+            # amount / rate formatting
+            if k == "amount":
+                v = _choice([f"{float(v):.2f}", f"£{float(v):.2f}", f"{float(v):.2f} GBP"]) if str(v) != "N/A" else v
+            tx_lines.append(f"{kk}: {v}")
 
-    # Context keys (these are exactly produced by your FeatureAgent.get_transaction_analysis)
+    # context keys
     preferred_ctx_keys = [
         "total_past_transactions_for_customer",
         "avg_transaction_amt_for_customer",
@@ -55,39 +90,157 @@ def evidence_to_text(evidence: Dict[str, Any]) -> str:
         "total_transactions_at_merchant",
         "fraud_rate_at_merchant",
     ]
+    ctx_lines = []
     for k in preferred_ctx_keys:
         if k in ctx:
-            lines.append(f"- {k}: {ctx.get(k)}")
+            v = ctx.get(k)
+            # prettify some known numeric fields
+            if "avg_" in k or "amt" in k:
+                v = _fmt_float(v, 2)
+            if "rate" in k:
+                v = _fmt_float(v, 4)
+            ctx_lines.append(f"{k}: {v}")
 
-    # Any extra keys (future-proof)
-    for k in sorted(ctx.keys()):
-        if k not in preferred_ctx_keys:
-            lines.append(f"- {k}: {ctx.get(k)}")
+    # optional: add 0-2 extra ctx keys if available (to avoid fixed set)
+    extra_keys = [k for k in ctx.keys() if k not in preferred_ctx_keys]
+    random.shuffle(extra_keys)
+    for k in extra_keys[: random.choice([0, 1, 2])]:
+        ctx_lines.append(f"{k}: {ctx.get(k)}")
 
-    return "\n".join(lines)
+    # drop 0-2 lines randomly to avoid rigid shape (keep at least a few)
+    def maybe_drop(lines):
+        if len(lines) <= 3:
+            return lines
+        drop_n = random.choice([0, 0, 1, 1, 2])
+        drop_n = min(drop_n, len(lines) - 3)
+        if drop_n <= 0:
+            return lines
+        drop_idx = set(random.sample(range(len(lines)), drop_n))
+        return [ln for i, ln in enumerate(lines) if i not in drop_idx]
+
+    tx_lines = maybe_drop(tx_lines)
+    ctx_lines = maybe_drop(ctx_lines)
+
+    # shuffle order sometimes
+    if random.random() < 0.7:
+        tx_lines = _shuffle_lines(tx_lines)
+    if random.random() < 0.7:
+        ctx_lines = _shuffle_lines(ctx_lines)
+
+    header = _syn("Transaction Evidence")
+
+    if style == 0:
+        return (
+            f"{header}:\n"
+            + "\n".join([f"- {ln}" for ln in tx_lines])
+            + "\n\n"
+            + f"{_syn('context')}:\n"
+            + "\n".join([f"- {ln}" for ln in ctx_lines])
+        )
+    elif style == 1:
+        sep = _choice(["; ", " | ", "\n"])
+        tx_block = sep.join(tx_lines)
+        ctx_block = sep.join(ctx_lines)
+        return f"{header}: {tx_block}\n{_syn('context')}: {ctx_block}"
+    else:
+        # narrative-ish
+        return (
+            f"{header}:\n"
+            + " ".join(tx_lines[:3])
+            + "\n"
+            + f"{_syn('context')}:\n"
+            + " ".join(ctx_lines[:3])
+        )
 
 
-def label_to_risk_and_confidence(is_fraud: int) -> Tuple[str, int]:
+# =========================
+# Risk scoring (for diversity, not ground-truth)
+# =========================
+def compute_risk_score(evidence: Dict[str, Any]) -> float:
+    tx = evidence.get("target_transaction", {}) or {}
+    ctx = evidence.get("contextual_evidence", {}) or {}
+
+    amount = tx.get("amount", 0.0)
+    avg_amt = ctx.get("avg_transaction_amt_for_customer", None)
+    past_fraud = ctx.get("past_fraud_count_for_customer", 0)
+    new_merch = ctx.get("is_new_customer_for_merchant", False)
+    merch_rate = ctx.get("fraud_rate_at_merchant", 0.0)
+
+    try:
+        amount = float(amount)
+    except Exception:
+        amount = 0.0
+    try:
+        avg_amt = float(avg_amt) if avg_amt is not None else None
+    except Exception:
+        avg_amt = None
+    try:
+        past_fraud = float(past_fraud)
+    except Exception:
+        past_fraud = 0.0
+    try:
+        merch_rate = float(merch_rate)
+    except Exception:
+        merch_rate = 0.0
+
+    # simple heuristic score in [0,1]
+    score = 0.0
+    # amount spike
+    if avg_amt and avg_amt > 1e-6:
+        ratio = amount / avg_amt
+        score += min(0.35, max(0.0, (ratio - 1.0) * 0.08))
+    else:
+        score += min(0.20, amount / 5000.0)
+
+    # merchant fraud rate
+    score += min(0.35, merch_rate * 2.0)
+
+    # past fraud count
+    score += min(0.20, past_fraud * 0.05)
+
+    # new customer-merchant
+    if str(new_merch).lower() in ["true", "1", "yes"]:
+        score += 0.10
+
+    # noise for expression diversity
+    score += random.uniform(-0.05, 0.05)
+    return max(0.0, min(1.0, score))
+
+
+def score_to_risk_conf(score: float, is_fraud: int) -> Tuple[str, int, float]:
     """
-    Simple mapping to get a working SFT dataset quickly.
-    You can later replace this with MAS-distilled targets.
+    Map score->risk level + confidence (0-10) with slight alignment to label.
     """
     try:
         is_fraud = int(is_fraud)
     except Exception:
         is_fraud = 0
 
-    if is_fraud == 1:
-        return "High", 8
-    return "Low", 8
+    # nudge score toward label a bit (optional)
+    score = max(0.0, min(1.0, score + (0.08 if is_fraud == 1 else -0.03)))
+
+    if score >= 0.67:
+        risk = "High"
+    elif score >= 0.40:
+        risk = "Medium"
+    else:
+        risk = "Low"
+
+    conf = int(round(3 + score * 7))  # 3..10
+    conf = max(0, min(10, conf))
+    return risk, conf, score
 
 
+# =========================
+# Analyst/Skeptic targets (de-templated)
+# =========================
 def make_analyst_target(evidence: Dict[str, Any]) -> str:
     tx = evidence.get("target_transaction", {}) or {}
     ctx = evidence.get("contextual_evidence", {}) or {}
-
     is_fraud = tx.get("fraud", 0)
-    risk, conf = label_to_risk_and_confidence(is_fraud)
+
+    score = compute_risk_score(evidence)
+    risk, conf, score = score_to_risk_conf(score, is_fraud)
 
     amount = tx.get("amount", "N/A")
     avg_amt = ctx.get("avg_transaction_amt_for_customer", "N/A")
@@ -97,15 +250,42 @@ def make_analyst_target(evidence: Dict[str, Any]) -> str:
     total_past = ctx.get("total_past_transactions_for_customer", "N/A")
     most_cat = ctx.get("most_frequent_category_for_customer", "N/A")
 
-    return (
-        f"Risk Level: {risk}\n"
-        f"Confidence: {conf}/10\n"
-        f"Justification:\n"
-        f"- Customer past transactions = {total_past}, past fraud count = {past_fraud}.\n"
-        f"- Customer most frequent category = {most_cat}.\n"
-        f"- Transaction amount = {amount}, customer average amount = {avg_amt}.\n"
-        f"- New customer for merchant = {new_merch}, merchant fraud rate = {merch_rate}.\n"
-    )
+    # evidence bullets (variable subset + variable ordering)
+    bullet_pool = [
+        f"Amount vs baseline: amount={amount}, customer_avg={avg_amt}.",
+        f"Customer history: total_past={total_past}, past_fraud={past_fraud}.",
+        f"Merchant exposure: merchant_fraud_rate={merch_rate}.",
+        f"Customer-merchant novelty: is_new_customer_for_merchant={new_merch}.",
+        f"Customer preference: most_frequent_category={most_cat}.",
+    ]
+    k = random.choice([2, 3, 4])
+    bullets = random.sample(bullet_pool, k=k)
+
+    # structured JSON + free explanation (to avoid fixed template)
+    obj = {
+        "risk_level": risk,
+        "confidence": conf,
+        "risk_score": round(score, 3),
+        "key_signals": bullets,
+        "action": "review" if risk in ["High", "Medium"] else "allow",
+    }
+
+    explain_templates = [
+        lambda: f"My decision is **{risk}** risk with confidence **{conf}/10**. Key factors: " + " ".join(bullets),
+        lambda: f"Assessment: {risk} (conf {conf}/10). Evidence summary: " + " ".join(bullets),
+        lambda: f"I rate this as {risk} risk (confidence {conf}/10) mainly due to: " + " ".join(bullets),
+    ]
+    explanation = random.choice(explain_templates)()
+
+    hedges = [
+        "If transaction history is limited, I would treat this as tentative.",
+        "This is based on available features only; additional context could change the decision.",
+        "I would confirm against recent customer activity before final escalation.",
+        "",
+    ]
+    explanation += " " + random.choice(hedges)
+
+    return "```json\n" + json.dumps(obj, ensure_ascii=False) + "\n```\n" + explanation
 
 
 def make_skeptic_target(evidence: Dict[str, Any], analyst_hypothesis: str) -> str:
@@ -117,39 +297,144 @@ def make_skeptic_target(evidence: Dict[str, Any], analyst_hypothesis: str) -> st
     new_merch = ctx.get("is_new_customer_for_merchant", "N/A")
     merch_rate = ctx.get("fraud_rate_at_merchant", "N/A")
 
-    lines = []
-    lines.append("Critique:")
-    lines.append("- The analyst conclusion may be overconfident; consider uncertainty and edge cases.")
-    lines.append(f"- Amount deviation: amount={amount} vs avg={avg_amt}. Sudden spikes can be suspicious.")
-    if str(new_merch).lower() == "true":
-        lines.append("- New customer for merchant increases uncertainty; limited merchant-customer history.")
-    lines.append(f"- Even with low merchant fraud rate ({merch_rate}), fraud is still possible.")
-    lines.append("")
-    lines.append("Suggestion:")
-    lines.append("- If multiple weak signals align (new merchant/customer + amount spike), consider raising risk to Medium.")
-    return "\n".join(lines)
+    uncertainties_pool = [
+        "We do not see customer’s recent sequence (bursts, repeats, or velocity).",
+        "No explicit time-of-day / device / channel signals are provided here.",
+        "A single transaction is noisy; we need comparison across multiple steps.",
+        "Merchant fraud rate can be biased if merchant has low volume or skewed reporting.",
+        "Customer baseline may be unstable for new customers.",
+    ]
+    alt_pool = [
+        "This could be a legitimate high-value purchase (false positive risk).",
+        "Zip mismatch could reflect travel or online purchase routing.",
+        "Amount spike alone is insufficient without repeated attempts.",
+        "Category differences may explain deviations from personal baseline.",
+    ]
+    checks_pool = [
+        "Compare amount against customer median and recent moving average.",
+        "Check for multiple attempts or similar merchants in adjacent steps.",
+        "Look for sudden category switch frequency.",
+        "Validate merchant fraud rate with minimum volume threshold.",
+        "Review recent customer-merchant interactions if available.",
+    ]
+
+    uncertainties = random.sample(uncertainties_pool, k=random.choice([2, 3]))
+    alternatives = random.sample(alt_pool, k=random.choice([1, 2]))
+    checks = random.sample(checks_pool, k=random.choice([2, 3]))
+
+    # cautious stance (not always “raise risk”)
+    stance = random.choice(["keep_same", "downgrade", "upgrade_to_medium", "needs_more_info"])
+
+    # tie critique to evidence a bit
+    evidence_notes = [
+        f"Amount deviation: amount={amount} vs avg={avg_amt}.",
+        f"Novelty: is_new_customer_for_merchant={new_merch}.",
+        f"Merchant rate: fraud_rate_at_merchant={merch_rate}.",
+    ]
+    random.shuffle(evidence_notes)
+    evidence_notes = evidence_notes[: random.choice([2, 3])]
+
+    obj = {
+        "critique": {
+            "stance": stance,
+            "evidence_notes": evidence_notes,
+            "uncertainties": uncertainties,
+            "alternative_explanations": alternatives,
+            "recommended_checks": checks,
+        }
+    }
+
+    # free text variants
+    crit_templates = [
+        lambda: (
+            "I would challenge the analyst’s certainty. "
+            + " ".join(evidence_notes)
+            + " Missing context: "
+            + "; ".join(uncertainties)
+            + " Possible benign causes: "
+            + "; ".join(alternatives)
+            + " Suggested checks: "
+            + "; ".join(checks)
+            + "."
+        ),
+        lambda: (
+            "Skeptical review: "
+            + " ".join(evidence_notes)
+            + " Key uncertainty is "
+            + ", ".join(uncertainties)
+            + ". Alternative explanation(s): "
+            + ", ".join(alternatives)
+            + ". Next verification steps: "
+            + ", ".join(checks)
+            + "."
+        ),
+    ]
+    critique = random.choice(crit_templates)()
+
+    return "```json\n" + json.dumps(obj, ensure_ascii=False) + "\n```\n" + critique
 
 
-def build_dataset(num_samples: int = 5000, seed: int = 42, valid_ratio: float = 0.1):
+# =========================
+# Diverse prompts
+# =========================
+def build_analyst_prompt(ev_text: str) -> str:
+    headers = [
+        "You are a fraud risk analyst.",
+        "Role: Fraud Risk Analyst.",
+        "Assume you are monitoring suspicious transactions.",
+    ]
+    tasks = [
+        "Based only on the evidence below, output a risk level, a confidence score (0-10), and a short justification.",
+        "Using the evidence, decide risk (Low/Medium/High) and give confidence (0-10). Explain the top signals.",
+        "Evaluate fraud risk from the evidence and justify your decision concisely.",
+    ]
+    return _choice(headers) + " " + _choice(tasks) + "\n\n" + ev_text
+
+
+def build_skeptic_prompt(ev_text: str, analyst_out: str) -> str:
+    headers = [
+        "You are a skeptical reviewer.",
+        "Role: Skeptic / Quality Reviewer.",
+        "You are reviewing an analyst decision for robustness.",
+    ]
+    tasks = [
+        "Critique the analyst hypothesis using the evidence. Identify uncertainties, alternative explanations, and recommended checks.",
+        "Challenge the analyst: what could be wrong? What extra signals would you verify? Provide a cautious stance.",
+        "Review critically and propose what should be validated next before acting.",
+    ]
+    return (
+        _choice(headers) + " " + _choice(tasks)
+        + "\n\nEvidence:\n" + ev_text
+        + "\n\nAnalyst Hypothesis:\n" + analyst_out
+    )
+
+
+# =========================
+# Dataset builder
+# =========================
+def build_dataset(
+    num_samples: int = 5000,
+    seed: int = 42,
+    valid_ratio: float = 0.1,
+    aug_analyst_train: int = 3,
+    aug_skeptic_train: int = 2,
+    aug_valid: int = 1,
+):
     random.seed(seed)
 
     recorder = DummyRecorder()
     fa = FeatureAgent(recorder)
 
-    # IMPORTANT: you must have ./data/train_sample.parquet and ./data/test_sample.parquet
-    # If missing, run: python preprocess.py
     fa.cache_reference_data()
 
     df_test = fa.df_test_sample
     if df_test is None or len(df_test) == 0:
         raise RuntimeError("df_test_sample is empty. Check ./data/test_sample.parquet")
 
-    # Sample transaction IDs from df_test_sample index
     all_ids = list(df_test.index)
     sample_ids = random.sample(all_ids, min(num_samples, len(all_ids)))
     random.shuffle(sample_ids)
 
-    # Split into train/valid
     split = int(len(sample_ids) * (1 - valid_ratio))
     train_ids = sample_ids[:split]
     valid_ids = sample_ids[split:]
@@ -159,40 +444,36 @@ def build_dataset(num_samples: int = 5000, seed: int = 42, valid_ratio: float = 
     skeptic_train_path = os.path.join(OUT_DIR, "sft_skeptic_train.jsonl")
     skeptic_valid_path = os.path.join(OUT_DIR, "sft_skeptic_valid.jsonl")
 
-    def write_split(id_list, analyst_path, skeptic_path):
+    def write_split(id_list, analyst_path, skeptic_path, n_aug_analyst, n_aug_skeptic):
         with open(analyst_path, "w", encoding="utf-8") as fa_out, open(skeptic_path, "w", encoding="utf-8") as sk_out:
             for tx_id in id_list:
                 evidence = fa.get_transaction_analysis(tx_id)
-                ev_text = evidence_to_text(evidence)
 
-                # Analyst sample
-                analyst_input = (
-                    "You are a fraud risk analyst. Based only on the evidence below, "
-                    "produce Risk Level, Confidence (0-10), and a short justification.\n\n"
-                    + ev_text
-                )
-                analyst_output = make_analyst_target(evidence)
-                fa_out.write(json.dumps({"input": analyst_input, "output": analyst_output}, ensure_ascii=False) + "\n")
+                # generate multiple variants per tx_id
+                for _ in range(n_aug_analyst):
+                    ev_text = evidence_to_text_diverse(evidence, style=random.choice([0, 1, 2]))
+                    analyst_input = build_analyst_prompt(ev_text)
+                    analyst_output = make_analyst_target(evidence)
+                    fa_out.write(json.dumps({"input": analyst_input, "output": analyst_output}, ensure_ascii=False) + "\n")
 
-                # Skeptic sample (uses Analyst hypothesis as input)
-                skeptic_input = (
-                    "You are a skeptical reviewer. Critique the analyst hypothesis using the evidence.\n\n"
-                    "Evidence:\n"
-                    + ev_text
-                    + "\n\nAnalyst Hypothesis:\n"
-                    + analyst_output
-                )
-                skeptic_output = make_skeptic_target(evidence, analyst_output)
-                sk_out.write(json.dumps({"input": skeptic_input, "output": skeptic_output}, ensure_ascii=False) + "\n")
+                # Skeptic: use one sampled analyst hypothesis (or generate another)
+                for _ in range(n_aug_skeptic):
+                    ev_text = evidence_to_text_diverse(evidence, style=random.choice([0, 1, 2]))
+                    analyst_hypo = make_analyst_target(evidence)  # sample a hypothesis variant
+                    skeptic_input = build_skeptic_prompt(ev_text, analyst_hypo)
+                    skeptic_output = make_skeptic_target(evidence, analyst_hypo)
+                    sk_out.write(json.dumps({"input": skeptic_input, "output": skeptic_output}, ensure_ascii=False) + "\n")
 
-    write_split(train_ids, analyst_train_path, skeptic_train_path)
-    write_split(valid_ids, analyst_valid_path, skeptic_valid_path)
+    write_split(train_ids, analyst_train_path, skeptic_train_path, aug_analyst_train, aug_skeptic_train)
+    write_split(valid_ids, analyst_valid_path, skeptic_valid_path, aug_valid, aug_valid)
 
     print(f"Saved: {analyst_train_path}")
     print(f"Saved: {analyst_valid_path}")
     print(f"Saved: {skeptic_train_path}")
     print(f"Saved: {skeptic_valid_path}")
-    print(f"Train size: {len(train_ids)} | Valid size: {len(valid_ids)} | valid_ratio={valid_ratio}")
+    print(f"Train tx: {len(train_ids)} | Valid tx: {len(valid_ids)} | valid_ratio={valid_ratio}")
+    print(f"Aug train: analyst={aug_analyst_train}, skeptic={aug_skeptic_train} | Aug valid={aug_valid}")
+
 
 if __name__ == "__main__":
-    build_dataset(num_samples=5000)
+    build_dataset(num_samples=5000, seed=42, valid_ratio=0.1)
