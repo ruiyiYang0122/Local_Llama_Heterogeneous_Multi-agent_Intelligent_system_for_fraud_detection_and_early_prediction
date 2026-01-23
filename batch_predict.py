@@ -11,14 +11,9 @@ from tqdm import tqdm
 
 # --- 1. Configuration ---
 
-# [ARCHITECTURE ALIGNMENT]
-# Define separate model paths for Phase 1 Specialized Models.
-# If you haven't trained separate LoRAs yet, point them all to your base model.
-# The code logic below handles duplicates to save VRAM.
-
 BASE_MODEL_FILE = "llama-pro-8b.Q5_K_M.gguf"  # Base model or Coordinator model
-ANALYST_MODEL_FILE = "llama-pro-8b.Q5_K_M.gguf"  # Ideally: "analyst-adapter-merged.gguf"
-SKEPTIC_MODEL_FILE = "llama-pro-8b.Q5_K_M.gguf"  # Ideally: "skeptic-adapter-merged.gguf"
+ANALYST_MODEL_FILE = "llama-pro-8b.Q5_K_M.gguf" # Wait for update
+SKEPTIC_MODEL_FILE = "llama-pro-8b.Q5_K_M.gguf" # Wait for update
 
 MODEL_PATHS = {
     "coordinator": f"./models/{BASE_MODEL_FILE}",
@@ -245,3 +240,4 @@ def run_batch_evaluation():
 if __name__ == "__main__":
     logger.info("--- [Mode 2: Batch Evaluation] ---")
     run_batch_evaluation()
+
