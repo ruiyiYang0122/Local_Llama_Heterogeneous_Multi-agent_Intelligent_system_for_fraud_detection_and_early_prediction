@@ -100,7 +100,7 @@ def load_models_smart(model_paths_config):
         if path not in loaded_instances:
             try:
                 logger.info(f"Loading GGUF into VRAM: {path} ...")
-                # Adjust n_ctx based on your VRAM (4096 is standard for Llama 3/Pro)
+                # Adjust n_ctx based on VRAM (4096 is standard for Llama 3/Pro)
                 llm = Llama(
                     model_path=path,
                     n_gpu_layers=35,
@@ -240,4 +240,5 @@ def run_batch_evaluation():
 if __name__ == "__main__":
     logger.info("--- [Mode 2: Batch Evaluation] ---")
     run_batch_evaluation()
+
 
