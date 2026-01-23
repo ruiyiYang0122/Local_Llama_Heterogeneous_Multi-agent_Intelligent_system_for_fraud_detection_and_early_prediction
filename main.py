@@ -3,12 +3,11 @@ from flask import current_app
 import os
 import logging
 from agents.tool_agents import FeatureAgent
-# [修改 1] 导入新的 AnalystAgent 和 SkepticAgent，移除 ReviewerAgent
 from agents.llm_agents import AnalystAgent, SkepticAgent, CoordinatorAgent, ReportAgent
 from utils.recorder import DialogueRecorder
 
 
-# [修改 2] 更新参数以接收多个模型实例
+# Update the parameters to receive multiple model instances
 def run_mas_orchestration(target_index=None, model_coordinator=None, model_analyst=None, model_skeptic=None):
     """
     Orchestrates the entire MAS flow using LOCAL GGUF models.
@@ -64,7 +63,7 @@ def run_mas_orchestration(target_index=None, model_coordinator=None, model_analy
         recorder.log("SYS", "System", "Info", "MAS Orchestration Booting Up...")
 
         # === 3. Initialize Agents with Specific Models ===
-        # [修改 3] 初始化新的 Agent 架构
+        # Initialize the new Agent architecture
         feature_agent = FeatureAgent(recorder)
 
         # Model A: Analyst
@@ -105,7 +104,7 @@ def run_mas_orchestration(target_index=None, model_coordinator=None, model_analy
         recorder.log("FA", "FeatureAgent", "Report", "Evidence package generated.")
 
         # === 8. Phase 1: Initial Hypothesis (Analyst / Model A) ===
-        # [修改 4] 使用 AnalystAgent 生成初始假设
+        # Use AnalystAgent to generate the initial hypothesis
         recorder.log("AA", "AnalystAgent", "Info", "Analyzing evidence to form initial hypothesis...")
         current_proposal = analyst_agent.generate_hypothesis(evidence_package)
 
@@ -117,10 +116,10 @@ def run_mas_orchestration(target_index=None, model_coordinator=None, model_analy
         while current_round <= MAX_DEBATE_ROUNDS and not is_consensus_reached:
             recorder.log("SYS", "System", "Round", f"--- Starting Debate Round {current_round} ---")
 
-            # [修改 5] Skeptic (Model B) 提出质疑
+            # Skeptic (Model B) raises a question
             critique = skeptic_agent.critique_hypothesis(evidence_package, current_proposal, current_round)
 
-            # [修改 6] Coordinator 综合决策
+            # Coordinator makes comprehensive decisions
             new_decision = coordinator_agent.synthesize_decision(current_proposal, critique, current_round)
 
             # Check for consensus
@@ -129,9 +128,9 @@ def run_mas_orchestration(target_index=None, model_coordinator=None, model_analy
                 final_decision = new_decision.replace("CONSENSUS_REACHED", "").strip()
                 recorder.log("SYS", "System", "Info", f"Consensus reached at round {current_round}.")
             else:
-                # 如果没有达成共识，Coordinator 的新决定成为下一轮 Skeptic 攻击的目标
+                # If no consensus is reached, the new decision of the Coordinator becomes the target of the next round of Skeptic attacks
                 current_proposal = new_decision
-                final_decision = new_decision  # 更新当前的最佳决定
+                final_decision = new_decision  # Update the current best decision
                 current_round += 1
 
         if not is_consensus_reached:
