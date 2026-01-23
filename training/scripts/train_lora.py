@@ -31,34 +31,34 @@ except Exception:
 # ==================== Save File When not completing the whole process ====================
 
 class SaveOnInterruptCallback(TrainerCallback):
-    """当收到 Ctrl+C 时，在当前 step 结束时保存模型"""
+    """When Ctrl+C is received, save the model at the end of the current step"""
 
     def on_step_end(self, args, state, control, **kwargs):
-        # 这个 callback 本身不做事情，只是占位让 trainer 知道要监听信号
+        # This callback itself does nothing; it merely serves as a placeholder to let the trainer know that the signal needs to be monitored
         pass
 
 
 def handle_sigint(trainer):
     def signal_handler(sig, frame):
-        print("\n⚠️  收到 Ctrl+C，正在保存当前模型... 请稍候，不要再次 Ctrl+C")
+        print("\n  Received Ctrl+C and is saving the current model... Please wait a moment. Don't press Ctrl+C again")
         trainer.save_model()
         trainer.save_state()
-        print("模型已保存到输出目录")
+        print("The model has been saved to the output directory")
         sys.exit(0)
 
     signal.signal(signal.SIGINT, signal_handler)
 
 
-# ─── 新增：计算 token-level accuracy ────────────────────────────────
+# ───Calculate token-level accuracy ────────────────────────────────
 def compute_metrics(eval_pred):
     """
-    对于语言模型，我们通常计算 token 级别的准确率（忽略 -100 的位置）
+    For language models, we usually calculate token-level accuracy (ignoring the -100 position)
     """
     logits, labels = eval_pred
-    # 预测的 token
+    # Predicted token
     predictions = np.argmax(logits, axis=-1)
 
-    # 只计算有标签的位置
+    # Only calculate the positions with labels
     mask = labels != -100
     correct = (predictions == labels) & mask
 
@@ -68,9 +68,9 @@ def compute_metrics(eval_pred):
 
 
 def plot_training_history(log_history, output_dir):
-    """从 trainer.state.log_history 绘制 loss 和 accuracy 曲线"""
+    """Draw the loss and accuracy curves from trainer.state.log_history"""
     if not log_history:
-        print("没有找到训练历史记录，无法绘图")
+        print("The training history record was not found, so it is impossible to draw")
         return
 
     train_steps = []
@@ -95,7 +95,7 @@ def plot_training_history(log_history, output_dir):
         if "eval_accuracy" in log:
             eval_accs.append(log["eval_accuracy"])
 
-    # 画图
+    # Draw the figure
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
 
     # Loss
@@ -107,7 +107,7 @@ def plot_training_history(log_history, output_dir):
     ax1.legend()
     ax1.grid(True, alpha=0.3)
 
-    # Accuracy（如果有）
+    # Accuracy
     if eval_accs:
         ax2.plot(eval_steps, eval_accs, 'g-', label='Eval Token Accuracy')
         ax2.set_ylabel("Token Accuracy")
@@ -124,7 +124,7 @@ def plot_training_history(log_history, output_dir):
     plot_path = os.path.join(output_dir, "training_curves.png")
     plt.savefig(plot_path, dpi=150, bbox_inches="tight")
     plt.close()
-    print(f"训练曲线已保存至：{plot_path}")
+    print(f"The training curve has been saved to: {plot_path}")
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base_model", type=str, default="TencentARC/LLaMA-Pro-8B")
@@ -275,11 +275,11 @@ def main():
         # helps avoid occasional CPU memory spikes
         dataloader_pin_memory=True,
 
-        # 重要！要画验证曲线必须开启评估
+        # To draw the verification curve, the evaluation must be enabled
         eval_strategy="steps" if ds_tok_eval else "no",
         eval_steps=args.save_steps if ds_tok_eval else None,
         per_device_eval_batch_size=args.batch_size,
-        #predict_with_generate=False,  # 语言模型一般不建议 predict_with_generate
+        #predict_with_generate=False,
     )
 
     trainer = Trainer(
@@ -292,34 +292,34 @@ def main():
     )
 
     def safe_interrupt_handler(signum, frame):
-        print("\n\n>>> Ctrl+C 检测到，正在紧急保存当前模型... 请稍候...")
+        print("\n\n>>> Ctrl+C detects that the current model is being urgently saved... Please wait a moment...")
         try:
             trainer.save_model()
             trainer.save_state()
             plot_training_history(trainer.state.log_history, args.output_dir)
-            print(">>> 模型保存成功！")
+            print(">>> The model has been saved successfully! ")
         except Exception as e:
-            print(f"保存时出错: {e}")
+            print(f"Error occurred during saving: {e}")
         finally:
-            print("程序即将退出...")
+            print("The program is about to exit...")
             sys.exit(130)
 
     signal.signal(signal.SIGINT, safe_interrupt_handler)
     # =============================
 
-    print("训练开始... (可随时 Ctrl+C 安全中断并保存曲线)")
+    print("Training begins... (You can safely interrupt and save the curve at any time by pressing Ctrl+C.")
 
     try:
         trainer.train()
     finally:
-        # 无论正常结束还是异常，都尝试保存 & 绘图
-        print("\n训练结束/中断，最终保存模型与绘制曲线...")
+        # Whether it ends normally or abnormally, try to save & draw
+        print("\n Training is completed/interrupted. Finally, save the model and draw the curve...")
         trainer.save_model()
         trainer.save_state()
         plot_training_history(trainer.state.log_history, args.output_dir)
         model.save_pretrained(args.output_dir)
         tokenizer.save_pretrained(args.output_dir)
-        print(f"\n✅ LoRA training finished. Saved to: {args.output_dir}\n")
+        print(f"\n LoRA training finished. Saved to: {args.output_dir}\n")
 
 
 if __name__ == "__main__":
