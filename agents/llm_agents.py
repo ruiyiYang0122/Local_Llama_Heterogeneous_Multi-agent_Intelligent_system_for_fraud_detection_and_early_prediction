@@ -106,7 +106,7 @@ class AnalystAgent(LLMAgent):
 
         summary = self.query_llm(system_prompt, user_prompt)
 
-        # [修改点 1]：不再截断，记录完整的回复内容
+        # No longer truncate, record the complete reply content
         self.log(f"HYPOTHESIS_FULL_CONTENT:\n{summary}")
         return summary
 
@@ -141,7 +141,7 @@ class SkepticAgent(LLMAgent):
 
         critique = self.query_llm(system_prompt, user_prompt)
 
-        # [修改点 2]：记录完整的质疑内容
+        # Record the complete content of the inquiry
         self.log(f"CRITIQUE_FULL_CONTENT (Round {round_num}):\n{critique}")
         return critique
 
@@ -177,7 +177,7 @@ class CoordinatorAgent(LLMAgent):
                 clean_content = clean_content.replace("CONSENSUS_REACHED", "").strip()
                 self.log("Consensus reached too early in Round 1; forcing further debate.")
 
-            # [修改点 3]：记录完整的决策思考过程
+            # Record the complete decision-making thinking process
             self.log(f"SYNTHESIS_FULL_CONTENT (Round {round_num}):\n{clean_content}")
             return clean_content
 
@@ -190,27 +190,6 @@ class CoordinatorAgent(LLMAgent):
 class ReportAgent(LLMAgent):
     def __init__(self, recorder, llm_model):
         super().__init__("RA", "ReportAgent", "LLM-based", recorder, llm_model)
-
-    def generate_report(self, final_decision, evidence_package):
-        self.log("Received final decision. Generating report...")
-        # 省略部分代码，保持原样...
-
-        # 为了简化，这里仅调用 query_llm (假设上下文已构建)
-        # 注意：你需要保留原来的 system_prompt 和 user_prompt 构建逻辑
-        # 这里为了节省篇幅我没有重复写 data formatting 代码，请保留你原文件中的 formatting
-
-        # ... (数据格式化代码保持不变) ...
-
-        # 这是一个占位符，请确保你的 ReportAgent 有完整的 prompt 构建逻辑
-        # 假设我们已经有了 report_text
-
-        # 在原代码 query_llm 之后添加：
-        # self.log(f"FINAL_REPORT_CONTENT:\n{report_text}")
-
-        # 如果你直接复制，记得把原来的 generate_report 逻辑补全
-        pass
-
-        # [补全] 为了方便你直接复制，这里提供完整的 generate_report
 
     def generate_report(self, final_decision, evidence_package):
         target_tx = evidence_package.get('target_transaction', {})
@@ -240,6 +219,6 @@ class ReportAgent(LLMAgent):
 
         report_text = self.query_llm(system_prompt, user_prompt)
 
-        # [修改点 4] 记录完整的报告
+        # Record a complete report
         self.log(f"REPORT_FULL_CONTENT:\n{report_text}")
         return report_text
