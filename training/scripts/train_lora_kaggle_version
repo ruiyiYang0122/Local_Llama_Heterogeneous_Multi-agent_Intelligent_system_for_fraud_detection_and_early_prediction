@@ -2,17 +2,21 @@
 import os
 import argparse
 import torch
+import re
+import random
 import signal
 import matplotlib.pyplot as plt
 import numpy as np
 import sys
 from datasets import load_dataset
+from torch.utils.data import DataLoader
 from transformers import (
     AutoTokenizer,
     AutoModelForCausalLM,
     TrainingArguments,
     Trainer,
-    DataCollatorForLanguageModeling,
+    #DataCollatorForLanguageModeling,
+    DataCollatorForSeq2Seq,
     TrainerCallback,
 )
 from peft import (
@@ -27,6 +31,12 @@ try:
 except Exception:
     prepare_model_for_kbit_training = None
 
+
+def preprocess_logits_for_metrics(logits, labels):
+    # logits: torch.Tensor on GPU
+    if isinstance(logits, tuple):
+        logits = logits[0]
+    return torch.argmax(logits, dim=-1)
 # ==================== Save File When not completing the whole process ====================
 
 class SaveOnInterruptCallback(TrainerCallback):
@@ -35,7 +45,27 @@ class SaveOnInterruptCallback(TrainerCallback):
     def on_step_end(self, args, state, control, **kwargs):
         # 这个 callback 本身不做事情，只是占位让 trainer 知道要监听信号
         pass
+#------------------Callback for calculating accuracy after several steps------------
+class GenEvalCallback(TrainerCallback):
+    def __init__(self, tokenizer, eval_dataset, every_steps=200, num_samples=200):
+        self.tokenizer = tokenizer
+        self.eval_dataset = eval_dataset
+        self.every_steps = every_steps
+        self.num_samples = num_samples
 
+    def on_step_end(self, args, state, control, **kwargs):
+        if state.global_step > 0 and state.global_step % self.every_steps == 0:
+            trainer = kwargs["trainer"]
+            metrics = evaluate_generation_accuracy(
+                trainer.model,
+                self.tokenizer,
+                self.eval_dataset,
+                num_samples=self.num_samples
+            )
+            print(f"\n[GenEval] step={state.global_step} acc={metrics['gen_accuracy']:.4f} "
+                  f"parse_rate={metrics['parse_rate']:.3f} n={metrics['eval_samples']}\n")
+
+#------------------------------------------------------------------------
 
 def handle_sigint(trainer):
     def signal_handler(sig, frame):
@@ -48,22 +78,112 @@ def handle_sigint(trainer):
     signal.signal(signal.SIGINT, signal_handler)
 
 
+#--------------New-----------------
+LABEL_RE = re.compile(r'"label"\s*:\s*"([^"]+)"', re.IGNORECASE)
+
+def parse_pred_label(text: str):
+    """
+    从模型生成文本里解析 label
+    支持两种情况：
+    1) 结构化 JSON: {"label":"fraud"} / {"label":"not_fraud"}
+    2) 纯文本: Label: fraud / not fraud
+    """
+    if not text:
+        return None
+
+    m = LABEL_RE.search(text)
+    if m:
+        lab = m.group(1).strip().lower()
+        if "fraud" in lab and "not" not in lab:
+            return 1
+        if "not" in lab:
+            return 0
+
+    # fallback: 粗暴匹配
+    t = text.lower()
+    if "not_fraud" in t or "not fraud" in t:
+        return 0
+    if '"fraud"' in t or "label: fraud" in t:
+        return 1
+
+    return None
+
+
+@torch.no_grad()
+def evaluate_generation_accuracy(model, tokenizer, eval_dataset, max_new_tokens=200, num_samples=200):
+    """
+    在 eval_dataset 上抽样 num_samples 条，用 generate 得到预测，再算 accuracy
+    只依赖 fraud 标签，不需要 logits 堆积
+    """
+    model.eval()
+
+    # 抽样（防止 eval 太慢）
+    n = len(eval_dataset)
+    idxs = list(range(n))
+    random.shuffle(idxs)
+    idxs = idxs[: min(num_samples, n)]
+
+    correct = 0
+    parsed = 0
+    total = 0
+
+    for i in idxs:
+        ex = eval_dataset[i]
+        if "fraud" not in ex:
+            continue
+
+        # 解码 prompt（labels 里 -100 不好恢复，所以直接从 input_ids 解码）
+        prompt = tokenizer.decode(ex["input_ids"], skip_special_tokens=True)
+
+        # 生成
+        inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
+
+        out_ids = model.generate(
+            **inputs,
+            max_new_tokens=max_new_tokens,
+            do_sample=False,        # 评估时用贪婪解码更稳定
+            temperature=0.0,
+            num_beams=1,
+            pad_token_id=tokenizer.eos_token_id,
+            eos_token_id=tokenizer.eos_token_id,
+        )
+
+        gen_text = tokenizer.decode(out_ids[0], skip_special_tokens=True)
+
+        # 解析预测 label
+        pred = parse_pred_label(gen_text)
+        gt = int(ex["fraud"])
+
+        total += 1
+        if pred is not None:
+            parsed += 1
+            if pred == gt:
+                correct += 1
+
+    acc = correct / parsed if parsed > 0 else 0.0
+    parse_rate = parsed / total if total > 0 else 0.0
+
+    return {"gen_accuracy": acc, "parse_rate": parse_rate, "eval_samples": total}
+
+
+
+#--------------New-----------------
+
+
 # ─── 新增：计算 token-level accuracy ────────────────────────────────
 def compute_metrics(eval_pred):
-    """
-    对于语言模型，我们通常计算 token 级别的准确率（忽略 -100 的位置）
-    """
-    logits, labels = eval_pred
-    # 预测的 token
-    predictions = np.argmax(logits, axis=-1)
+    pred_ids, labels = eval_pred   # pred_ids: (bs, seq), labels: (bs, seq)
 
-    # 只计算有标签的位置
+    # transformers 可能给 numpy，也可能给 torch，做兼容
+    if not torch.is_tensor(pred_ids):
+        pred_ids = torch.tensor(pred_ids)
+    if not torch.is_tensor(labels):
+        labels = torch.tensor(labels)
+
     mask = labels != -100
-    correct = (predictions == labels) & mask
-
-    accuracy = correct.sum() / mask.sum() if mask.sum() > 0 else 0.0
-
-    return {"accuracy": float(accuracy)}
+    correct = (pred_ids == labels) & mask
+    acc = (correct.sum().float() / mask.sum().float()).item() if mask.sum() > 0 else 0.0
+    return {"accuracy": acc}
 
 
 def plot_training_history(log_history, output_dir):
@@ -125,13 +245,15 @@ def plot_training_history(log_history, output_dir):
     plt.close()
     print(f"训练曲线已保存至：{plot_path}")
 
+
+
 def main():
     parser = argparse.ArgumentParser(description="LoRA fine-tuning script")
     parser.add_argument("--base_model", type=str, default="TencentARC/LLaMA-Pro-8B")
-    parser.add_argument("--train_file", type=str, default="/kaggle/input/analyst-data/sft_analyst_train.jsonl")
+    parser.add_argument("--train_file", type=str, default="/kaggle/input/analyst-dataset1/sft_analyst_train.jsonl")
     parser.add_argument("--output_dir", type=str, default="/kaggle/working/lora_output")
     parser.add_argument("--max_seq_len", type=int, default=512)
-    parser.add_argument("--epochs", type=float, default=1.0)
+    parser.add_argument("--epochs", type=float, default=1)
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--batch_size", type=int, default=1)
     parser.add_argument("--grad_accum", type=int, default=8)
@@ -140,9 +262,9 @@ def main():
     parser.add_argument("--lora_alpha", type=int, default=16)
     parser.add_argument("--lora_dropout", type=float, default=0.05)
     #logging step = 1
-    parser.add_argument("--logging_steps", type=int, default=1)
-    parser.add_argument("--save_steps", type=int, default=200)
-    parser.add_argument("--eval_file", type=str, default="/kaggle/input/analyst-data/sft_analyst_valid.jsonl")
+    parser.add_argument("--logging_steps", type=int, default=10)
+    parser.add_argument("--save_steps", type=int, default=50)
+    parser.add_argument("--eval_file", type=str, default="/kaggle/input/analyst-dataset1/sft_analyst_valid.jsonl")
     
     # 关键修复：兼容 Jupyter/Kaggle notebook
     args = parser.parse_args(args=[])
@@ -174,24 +296,81 @@ def main():
     
     # ---- Tokenize & build labels (mask pad tokens with -100) ----
     def tokenize_fn(ex):
-        text = format_text(ex)
-        out = tokenizer(
-            text,
+        # 明确的分隔符
+        prompt = f"{ex['input'].strip()}\n\n### Answer\n"
+        full_text = prompt + ex['output'].strip() + tokenizer.eos_token
+        
+        tokenized = tokenizer(
+            full_text,
             truncation=True,
             max_length=args.max_seq_len,
-            padding="max_length",
+            padding=False, # 关掉这里的 Padding，移到 DataCollator 做动态 Padding
+            add_special_tokens=True
         )
-        labels = out["input_ids"].copy()
-        pad_id = tokenizer.pad_token_id
-        out["labels"] = [(-100 if t == pad_id else t) for t in labels]
-        return out
+        
+        input_ids = tokenized["input_ids"]
+        labels = input_ids.copy()
+
+        # --- 核心优化：Mask 掉 Prompt 部分 ---
+        # 找到 prompt 的 token 长度，将其对应的 label 设为 -100
+        # 注意：这里需要重新 tokenize prompt 来获取长度（或者用简单的查找逻辑）
+        tokenized_prompt = tokenizer(
+            prompt, 
+            truncation=True, 
+            max_length=args.max_seq_len,
+            add_special_tokens=True
+        )
+        prompt_len = len(tokenized_prompt["input_ids"])
+
+        # 因为 add_special_tokens=True 会加 BOS，所以 prompt_len 可能包含 BOS
+        # 简单的掩码逻辑：
+        if prompt_len < len(labels):
+            labels[:prompt_len] = [-100] * prompt_len
+        else:
+            # 如果截断导致 prompt 都没放完，这数据就废了（通常不会）
+            labels = [-100] * len(labels)
+        '''
+        return {
+            "input_ids": input_ids,
+            "attention_mask": tokenized["attention_mask"],
+            "labels": labels
+        }
+        '''
+        result = {
+        "input_ids": input_ids,
+        "attention_mask": tokenized["attention_mask"],
+        "labels": labels
+        }
+        if "fraud" in ex:
+            result["fraud"] = int(ex["fraud"])
+        return result
     
     ds_tok = ds.map(tokenize_fn, remove_columns=ds.column_names)
     
     ds_tok_eval = None
     if ds_eval is not None:
-        ds_tok_eval = ds_eval.map(tokenize_fn, remove_columns=ds_eval.column_names)
+        #ds_tok_eval = ds_eval.map(tokenize_fn, remove_columns=ds_eval.column_names)
+        ds_tok_eval = ds_eval.map(tokenize_fn, remove_columns=[c for c in ds_eval.column_names if c not in ["fraud"]])
 
+    # =========================
+    # Subsample!!!!!!!!!!!
+    #Total analyst train: 13500
+    #Total analyst validation: 500
+    #Total skeptic train: 13500
+    #Total skeptic validation: 500
+    # =========================
+    N_TRAIN = 1500   # Data used for training
+    N_EVAL  = 200    # Data used for validation
+    
+    ds_tok = ds_tok.shuffle(seed=42)
+    ds_tok = ds_tok.select(range(min(N_TRAIN, len(ds_tok))))
+    
+    if ds_tok_eval is not None:
+        ds_tok_eval = ds_tok_eval.shuffle(seed=42)
+        ds_tok_eval = ds_tok_eval.select(range(min(N_EVAL, len(ds_tok_eval))))
+    
+    print(f"[Subsample] train={len(ds_tok)} eval={len(ds_tok_eval) if ds_tok_eval is not None else 0}")
+    
     # ---- Load base model (QLoRA or fp16 LoRA) ----
     if args.use_4bit:
         try:
@@ -246,13 +425,20 @@ def main():
         lora_dropout=args.lora_dropout,
         bias="none",
         task_type="CAUSAL_LM",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+        # Use this when stable
+        #target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj"]
+
     )
     model = get_peft_model(model, lora_cfg)
     model.print_trainable_parameters()
     
     # ---- Data collator ----
-    data_collator = DataCollatorForLanguageModeling(tokenizer=tokenizer, mlm=False)
+    data_collator = DataCollatorForSeq2Seq(
+        tokenizer=tokenizer,
+        pad_to_multiple_of=8,
+        padding=True
+    )
     
     # ---- Training arguments ----
     training_args = TrainingArguments(
@@ -275,9 +461,11 @@ def main():
         dataloader_pin_memory=True,
 
         # 重要！要画验证曲线必须开启评估
-        eval_strategy="steps" if ds_tok_eval else "no",
+        eval_strategy="steps" if ds_tok_eval is not None else "no",
         eval_steps=args.save_steps if ds_tok_eval else None,
         per_device_eval_batch_size=args.batch_size,
+        #Test for this
+        prediction_loss_only=True,
     )
     
     trainer = Trainer(
@@ -286,7 +474,12 @@ def main():
         train_dataset=ds_tok,
         eval_dataset=ds_tok_eval,
         data_collator=data_collator,
-        compute_metrics=compute_metrics if ds_tok_eval else None,
+        # Is this none???
+        compute_metrics=None,
+        #Delete this one?
+        #preprocess_logits_for_metrics=preprocess_logits_for_metrics if ds_tok_eval else None,
+        #Calculate acuracy after how many steps?
+        callbacks=[GenEvalCallback(tokenizer, ds_tok_eval, every_steps=50, num_samples=40)] if ds_tok_eval else None,
     )
     
     def safe_interrupt_handler(signum, frame):
