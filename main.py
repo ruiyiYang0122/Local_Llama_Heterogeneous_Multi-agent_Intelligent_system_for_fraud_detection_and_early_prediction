@@ -1,30 +1,25 @@
 # File: main.py
 from flask import current_app
 import os
-import logging
 from agents.tool_agents import FeatureAgent
-from agents.llm_agents import AnalystAgent, SkepticAgent, CoordinatorAgent, ReportAgent
+from agents.llm_agents import CoordinatorAgent, ReviewerAgent, ReportAgent
 from utils.recorder import DialogueRecorder
 
 
-# Update the parameters to receive multiple model instances
-def run_mas_orchestration(target_index=None, model_coordinator=None, model_analyst=None, model_skeptic=None):
+def run_mas_orchestration(target_index=None, llm_model=None):
     """
-    Orchestrates the entire MAS flow using LOCAL GGUF models.
-    Supports specialized models for Analyst (Model A) and Skeptic (Model B).
+    Orchestrates the entire MAS flow using LOCAL GGUF model ONLY.
 
     Args:
         target_index (int): Row position in test_sample to analyze (default: 0)
-        model_coordinator: The main Synthesizer model (REQUIRED)
-        model_analyst: Specialized model for analysis (Optional, defaults to coordinator)
-        model_skeptic: Specialized model for critique (Optional, defaults to coordinator)
+        llm_model: Loaded Llama GGUF model instance (REQUIRED)
 
     Returns:
         dict: {
             "final_decision": str,
             "final_report": str,
             "dialogue_log": list,
-            "error": str
+            "error": str (if failed)
         }
     """
 
@@ -34,13 +29,14 @@ def run_mas_orchestration(target_index=None, model_coordinator=None, model_analy
         logger = app.logger
     except RuntimeError:
         # Not in Flask context (e.g., batch_predict.py)
+        import logging
         logger = logging.getLogger(__name__)
         if not logger.handlers:
             logging.basicConfig(level=logging.INFO)
 
-    # === 2. Validate Models & Fallbacks ===
-    if model_coordinator is None:
-        error_msg = "ERROR: model_coordinator is required! Please load a GGUF model first."
+    # === 2. Validate Input ===
+    if llm_model is None:
+        error_msg = "ERROR: llm_model is required! Please load a GGUF model first."
         logger.error(error_msg)
         return {
             "error": error_msg,
@@ -49,33 +45,19 @@ def run_mas_orchestration(target_index=None, model_coordinator=None, model_analy
             "dialogue_log": []
         }
 
-    # Fallback: If specialized models aren't provided, use the coordinator model
-    # (This allows the code to run even if you haven't trained separate LoRAs yet)
-    if model_analyst is None:
-        model_analyst = model_coordinator
-    if model_skeptic is None:
-        model_skeptic = model_coordinator
-
     # Initialize recorder
     recorder = DialogueRecorder()
 
     try:
         recorder.log("SYS", "System", "Info", "MAS Orchestration Booting Up...")
 
-        # === 3. Initialize Agents with Specific Models ===
-        # Initialize the new Agent architecture
+        # === 3. Initialize Agents (NO api_key needed) ===
         feature_agent = FeatureAgent(recorder)
+        coordinator_agent = CoordinatorAgent(recorder, llm_model)
+        reviewer_agent = ReviewerAgent(recorder, llm_model)
+        report_agent = ReportAgent(recorder, llm_model)
 
-        # Model A: Analyst
-        analyst_agent = AnalystAgent(recorder, llm_model=model_analyst)
-        # Model B: Skeptic (formerly Reviewer)
-        skeptic_agent = SkepticAgent(recorder, llm_model=model_skeptic)
-        # Synthesizer: Coordinator
-        coordinator_agent = CoordinatorAgent(recorder, llm_model=model_coordinator)
-        # Reporter (uses base model)
-        report_agent = ReportAgent(recorder, llm_model=model_coordinator)
-
-        recorder.log("SYS", "System", "Info", "Agents Initialized: Analyst(A), Skeptic(B), Coordinator, FeatureAgent.")
+        recorder.log("SYS", "System", "Info", "Initializing agents (FA, CA, ReA, RA)...")
 
         # === 4. Cache Reference Data (FA) ===
         recorder.log("CA", "CoordinatorAgent", "Task",
@@ -91,9 +73,12 @@ def run_mas_orchestration(target_index=None, model_coordinator=None, model_analy
             target_index = 0
 
         try:
+            # Get the actual index label for this row position
             target_transaction_id = feature_agent.df_test_sample.index[target_index]
-            recorder.log("SYS", "System", "Task",
-                         f"Target Transaction Index: {target_index} (ID: {target_transaction_id})")
+
+            recorder.log("CA", "CoordinatorAgent", "Task",
+                         f"Task to FeatureAgent: Analyze test transaction at index {target_index} (ID: {target_transaction_id}).")
+
         except IndexError:
             error_msg = f"Index {target_index} out of range for test data (max: {len(feature_agent.df_test_sample) - 1})"
             recorder.log("SYS", "System", "Error", error_msg)
@@ -101,72 +86,72 @@ def run_mas_orchestration(target_index=None, model_coordinator=None, model_analy
 
         # === 7. Get Evidence Package (FA) ===
         evidence_package = feature_agent.get_transaction_analysis(target_transaction_id)
-        recorder.log("FA", "FeatureAgent", "Report", "Evidence package generated.")
+        recorder.log("FA", "FeatureAgent", "Report",
+                     f"Successfully generated evidence package for transaction {target_transaction_id}.")
 
-        # === 8. Phase 1: Initial Hypothesis (Analyst / Model A) ===
-        # Use AnalystAgent to generate the initial hypothesis
-        recorder.log("AA", "AnalystAgent", "Info", "Analyzing evidence to form initial hypothesis...")
-        current_proposal = analyst_agent.generate_hypothesis(evidence_package)
-
-        # === 9. Phase 2: Debate Loop (Skeptic vs Coordinator) ===
-        MAX_DEBATE_ROUNDS = 2
+        # === 8. Form Initial Hypothesis (CA) ===
+        # ==================== 修改开始：多轮辩论逻辑 ====================
+        MAX_DEBATE_ROUNDS = 2  # 最大辩论轮次
         current_round = 1
         is_consensus_reached = False
+
+        # 初始步骤：形成第一版假设
+        recorder.log("CA", "CoordinatorAgent", "Info", "Forming initial hypothesis...")
+        hypothesis = coordinator_agent.form_initial_hypothesis(evidence_package)
 
         while current_round <= MAX_DEBATE_ROUNDS and not is_consensus_reached:
             recorder.log("SYS", "System", "Round", f"--- Starting Debate Round {current_round} ---")
 
-            # Skeptic (Model B) raises a question
-            critique = skeptic_agent.critique_hypothesis(evidence_package, current_proposal, current_round)
+            # Reviewer 针对当前假设提出质疑
+            critique = reviewer_agent.critique_hypothesis(evidence_package, hypothesis, current_round)
 
-            # Coordinator makes comprehensive decisions
-            new_decision = coordinator_agent.synthesize_decision(current_proposal, critique, current_round)
+            # Coordinator 综合质疑，尝试修正决定
+            new_decision = coordinator_agent.synthesize_decision(hypothesis, critique, current_round)
 
-            # Check for consensus
-            if "CONSENSUS_REACHED" in new_decision:
+            # 检测是否达成共识：如果 Coordinator 认为无需再辩论，或决定已稳定
+            if "CONSENSUS_REACHED" in new_decision or new_decision.strip() == hypothesis.strip():
                 is_consensus_reached = True
                 final_decision = new_decision.replace("CONSENSUS_REACHED", "").strip()
                 recorder.log("SYS", "System", "Info", f"Consensus reached at round {current_round}.")
             else:
-                # If no consensus is reached, the new decision of the Coordinator becomes the target of the next round of Skeptic attacks
-                current_proposal = new_decision
-                final_decision = new_decision  # Update the current best decision
+                hypothesis = new_decision  # 将修正后的决定作为下一轮的基准
                 current_round += 1
 
         if not is_consensus_reached:
-            recorder.log("SYS", "System", "Info", "Max rounds reached. Finalizing current decision.")
-            final_decision = current_proposal
+            recorder.log("SYS", "System", "Info", "Reached max rounds. Finalizing decision.")
+            final_decision = hypothesis
+        # ==================== 修改结束 ====================
 
-        # === 10. Generate Report (RA) ===
-        recorder.log("RA", "ReportAgent", "Task", "Generating final executive report...")
+        # === 11. Generate Report (RA) ===
+        recorder.log("RA", "ReportAgent", "Task",
+                     "Received final decision. Generating executive report...")
         report_markdown = report_agent.generate_report(final_decision, evidence_package)
 
-        # === 11. Validate Output ===
+        # === 12. Validate Output ===
         if not report_markdown or len(report_markdown.strip()) < 50:
-            logger.warning("Report generation too short, using raw decision.")
-            report_markdown = f"## Automated Report\n\n**Decision:** {final_decision}\n\n(Report generation failed validity check)"
+            raise RuntimeError("Report generation produced invalid or too short output")
+
+        if "[INST]" in report_markdown or "<<SYS>>" in report_markdown:
+            raise RuntimeError("Report contains prompt template - model failed to generate properly")
 
         recorder.log("SYS", "System", "Info", "Orchestration complete.")
 
-        # === 12. Return Results ===
+        # === 13. Return Results ===
         return {
             "final_decision": final_decision,
             "final_report": report_markdown,
             "dialogue_log": recorder.dialogue,
-            "evidence_package": evidence_package
+            "evidence_package": evidence_package  # Optional: include for debugging
         }
 
     except Exception as e:
         logger.error(f"MAS Orchestration failed: {e}", exc_info=True)
-        if 'recorder' in locals():
-            recorder.log("SYS", "System", "Error", f"Orchestration failed: {str(e)}")
-            log_output = recorder.dialogue
-        else:
-            log_output = []
+        recorder.log("SYS", "System", "Error", f"Orchestration failed: {str(e)}")
 
+        # Return error in consistent format
         return {
             "error": str(e),
-            "final_decision": "Error",
-            "final_report": "System encountered a critical error during processing.",
-            "dialogue_log": log_output
+            "final_decision": "",
+            "final_report": "",
+            "dialogue_log": recorder.dialogue
         }
