@@ -6,28 +6,21 @@ import json
 import pandas as pd
 from llama_cpp import Llama
 from main import run_mas_orchestration
-from agents.tool_agents import TEST_SAMPLE_PATH
-from tqdm import tqdm
+from agents.tool_agents import TEST_SAMPLE_PATH  # Import path from tool_agents
+from tqdm import tqdm  # Import tqdm for displaying progress bars
 
 # --- 1. Configuration ---
 
-# [ARCHITECTURE ALIGNMENT]
-BASE_MODEL_FILE = "llama-pro-8b.Q5_K_M.gguf"
-ANALYST_MODEL_FILE = "llama-pro-8b.Q5_K_M.gguf"
-SKEPTIC_MODEL_FILE = "llama-pro-8b.Q5_K_M.gguf"
+# This configuration must match app.py exactly
+# Replace with your final fine-tuned GGUF model
+MODEL_GGUF_FILE = "llama-pro-8b.Q5_K_M.gguf"
+MODEL_PATH = f"./models/{MODEL_GGUF_FILE}"
 
-MODEL_PATHS = {
-    "coordinator": f"./models/{BASE_MODEL_FILE}",
-    "analyst": f"./models/{ANALYST_MODEL_FILE}",
-    "skeptic": f"./models/{SKEPTIC_MODEL_FILE}"
-}
-
-# [TESTING CONFIGURATION]
-TRANSACTIONS_TO_TEST = 30  # 总共测试多少条数据
-FRAUD_RATIO = 0.3  # 欺诈样本的比例 (0.3 = 30% Fraud, 70% Normal)
+# Set the number of transactions
+TRANSACTIONS_TO_TEST = 1
 
 # Output filename
-OUTPUT_CSV_FILE = "batch_prediction_results_stratified.csv"
+OUTPUT_CSV_FILE = "batch_prediction_results_with_dialogue.csv"
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -35,194 +28,225 @@ logger = logging.getLogger(__name__)
 
 
 def format_dialogue_to_text(dialogue) -> str:
-    """Convert recorder.dialogue to text."""
-    if dialogue is None: return ""
-    if isinstance(dialogue, str): return dialogue.strip()
+    """
+    Convert recorder.dialogue (likely a list of dicts) into a human-readable transcript.
+    Safe for CSV: pandas will quote multiline strings automatically.
+    """
+    if dialogue is None:
+        return ""
+
+    # If already a string, return as-is
+    if isinstance(dialogue, str):
+        return dialogue.strip()
+
+    # If it's a dict, try common patterns
     if isinstance(dialogue, dict):
+        # Sometimes stored under a key like "dialogue" or "logs"
         for k in ("dialogue", "dialogue_log", "logs", "history"):
             if k in dialogue and isinstance(dialogue[k], list):
-                dialogue = dialogue[k];
+                dialogue = dialogue[k]
                 break
         else:
+            # fallback
             return str(dialogue)
+
+    # If it's a list/iterable of entries
     if isinstance(dialogue, list):
         lines = []
         for item in dialogue:
             if isinstance(item, dict):
-                agent = item.get("agent") or item.get("role") or ""
-                msg = item.get("message") or item.get("content") or ""
-                header = f"[{agent}]" if agent else "[LOG]"
+                # Try to pick useful fields with broad compatibility
+                ts = item.get("timestamp") or item.get("time") or item.get("ts") or ""
+                agent = item.get("agent") or item.get("agent_id") or item.get("speaker") or item.get("role") or ""
+                name = item.get("name") or item.get("agent_name") or ""
+                level = item.get("level") or item.get("type") or item.get("tag") or ""
+                msg = item.get("message") or item.get("content") or item.get("text") or ""
+
+                header_parts = []
+                if ts:
+                    header_parts.append(str(ts))
+                if agent:
+                    header_parts.append(str(agent))
+                if name and str(name) not in str(agent):
+                    header_parts.append(str(name))
+                if level:
+                    header_parts.append(str(level))
+
+                header = "[" + " | ".join(header_parts) + "]" if header_parts else "[LOG]"
                 lines.append(f"{header} {str(msg).strip()}")
             else:
                 lines.append(str(item).strip())
+
         return "\n".join([l for l in lines if l])
+
+    # fallback
     return str(dialogue).strip()
 
 
-def load_models_smart(model_paths_config):
-    """Loads unique GGUF models to save VRAM."""
-    loaded_instances = {}
-    final_models = {}
-    unique_paths = set(model_paths_config.values())
+# --- 2. GGUF Model Loading (Same logic as app.py) ---
 
-    logger.info(
-        f"--- Required Models: {len(model_paths_config)} roles pointing to {len(unique_paths)} unique files ---")
+def load_local_model(model_path):
+    """
+    Load the Llama GGUF model once at script startup.
+    """
+    if not os.path.exists(model_path):
+        logger.warning(f"--- Model file not found at {model_path} ---")
+        logger.warning("--- LLM Agents will fall back to OpenAI API or mock mode ---")
+        return None
 
-    for path in unique_paths:
-        if not os.path.exists(path):
-            logger.error(f"Model file missing: {path}")
-            continue
-        if path not in loaded_instances:
-            try:
-                logger.info(f"Loading GGUF into VRAM: {path} ...")
-                llm = Llama(model_path=path, n_gpu_layers=35, main_gpu=0, use_mmap=False, n_ctx=4096, verbose=False)
-                loaded_instances[path] = llm
-            except Exception as e:
-                logger.error(f"Failed to load {path}: {e}")
-                return None
+    try:
+        logger.info(f"--- Loading local GGUF model: {model_path} ---")
+        logger.info("--- This may take a few minutes... ---")
 
-    for role, path in model_paths_config.items():
-        if path in loaded_instances:
-            final_models[role] = loaded_instances[path]
-    return final_models
+        llm = Llama(
+            model_path=model_path,
+            n_gpu_layers=35, # -1 means use the GPU as much as possible
+            main_gpu=0,  # Explicitly specify GPU 0
+            use_mmap=False,  # New: Disable mmap
+            n_ctx=4096,
+            verbose=True
+        )
 
+        logger.info("--- Local GGUF model loaded successfully ---")
+        return llm
+
+    except Exception as e:
+        logger.error(f"--- Failed to load GGUF model: {e} ---", exc_info=True)
+        return None
+
+
+# --- 3. Result Parsing Helper Functions ---
 
 def parse_decision_to_binary(decision_text):
-    if not decision_text: return 0
+    """
+    Convert LLM natural language decision to binary fraud prediction (1) or non-fraud (0).
+
+    Rules: "High Risk" or "Critical Risk" treated as 1 (Fraud).
+           "Low Risk" or "Medium Risk" treated as 0 (Normal).
+    """
+    if not decision_text:
+        return 0  # Default to non-fraud
+
     decision_lower = decision_text.lower()
+
+    # Use regex to look inside "Final Decision: High Risk" or "Risk: Critical", etc.
     if re.search(r"(critical|high)\s*risk", decision_lower):
         return 1
     elif re.search(r"(low|medium)\s*risk", decision_lower):
         return 0
+
+    # If no clear risk level, default
+    logger.warning(f"Unable to parse decision: '{decision_text[:50]}...' - Defaulting to 0 (Non-Fraud)")
     return 0
 
 
 # --- 4. Main Batch Evaluation Function ---
 
 def run_batch_evaluation():
-    logger.info("--- Batch evaluation started (Stratified Sampling Mode) ---")
+    logger.info("--- Batch evaluation started ---")
 
-    # --- Step 1: Load Models ---
-    models_dict = load_models_smart(MODEL_PATHS)
-    if not models_dict: return
+   # --- Step 1: Load local GGUF model ---
+    llm_model = load_local_model(MODEL_PATH)
 
-    # --- Step 2: Load and Sample Data ---
+    if not llm_model:
+        logger.error("Local model failed to load. If OPENAI_API_KEY is set, will try using API.")
+        # Script will continue running, using fallback logic in agents/llm_agents.py
+
+    # --- Step 2: Load test data to get "Ground Truth" ---
     logger.info(f"Loading test data from {TEST_SAMPLE_PATH}...")
     try:
-        df_full = pd.read_parquet(TEST_SAMPLE_PATH)
+        df_test = pd.read_parquet(TEST_SAMPLE_PATH)
     except FileNotFoundError:
         logger.error(f"Error: {TEST_SAMPLE_PATH} not found.")
+        logger.error("Please run 'python preprocess.py' first.")
         return
 
-    if 'fraud' not in df_full.columns:
-        logger.error("Error: 'fraud' column not found.")
+    if 'fraud' not in df_test.columns:
+        logger.error("Error: 'fraud' column not found in test_sample.parquet.")
         return
 
-    # [STRATIFIED SAMPLING LOGIC]
-    logger.info(f"Preparing stratified sample: Total={TRANSACTIONS_TO_TEST}, Fraud Ratio={FRAUD_RATIO}")
+    # Ensure we have enough data for testing
+    num_available = len(df_test)
+    if num_available < TRANSACTIONS_TO_TEST:
+        logger.warning(f"Requested to test {TRANSACTIONS_TO_TEST}, but only {num_available} available.")
+        num_to_run = num_available
+    else:
+        num_to_run = TRANSACTIONS_TO_TEST
 
-    # 1. 保留原始索引（重要！防止 main.py 内部按索引读取导致错位）
-    df_full['original_index'] = df_full.index
-
-    # 2. 拆分数据集
-    df_fraud = df_full[df_full['fraud'] == 1]
-    df_normal = df_full[df_full['fraud'] == 0]
-
-    # 3. 计算需要抽取的数量
-    n_fraud_target = int(TRANSACTIONS_TO_TEST * FRAUD_RATIO)
-    n_normal_target = TRANSACTIONS_TO_TEST - n_fraud_target
-
-    # 4. 安全检查：如果数据集里的欺诈样本不够，就全部用上
-    if len(df_fraud) < n_fraud_target:
-        logger.warning(
-            f"Not enough fraud samples! Available: {len(df_fraud)}, Requested: {n_fraud_target}. Using all available.")
-        n_fraud_target = len(df_fraud)
-
-    # 5. 执行随机抽样 (random_state=42 保证每次运行结果一致)
-    sample_fraud = df_fraud.sample(n=n_fraud_target, random_state=42)
-    sample_normal = df_normal.sample(n=n_normal_target, random_state=42)
-
-    # 6. 合并并打乱顺序 (Shuffle)
-    df_batch = pd.concat([sample_fraud, sample_normal])
-    df_batch = df_batch.sample(frac=1, random_state=42).reset_index(drop=True)
-
-    logger.info(f"Sample created. Fraud: {len(sample_fraud)}, Normal: {len(sample_normal)}")
+    logger.info(f"Will process {num_to_run} transactions...")
 
     results_list = []
     correct_predictions = 0
 
-    # --- Step 3: Loop through the sampled batch ---
-    # 使用 iterrows 遍历我们构建好的 batch
-    for idx, row in tqdm(df_batch.iterrows(), total=len(df_batch), desc="Batch Processing"):
+    # --- Step 3: Loop through each transaction ---
+    # Use tqdm to create a progress bar
+    for i in tqdm(range(num_to_run), desc="Batch Processing"):
         try:
-            # 获取原始文件中的索引和真实标签
-            original_idx = int(row['original_index'])
-            actual_fraud_label = int(row['fraud'])
+            # Get ground truth label
+            # .iloc[i] by row number, .index[i] by index label. We use row number
+            actual_fraud_label = df_test.iloc[i]['fraud']
 
-            # 传递 original_idx 给编排器
-            # 这样如果 run_mas_orchestration 内部去读文件，它读到的是正确的行
+           # --- Core modification: Pass in llm_model ---
             results = run_mas_orchestration(
-                target_index=original_idx,
-                model_coordinator=models_dict["coordinator"],
-                model_analyst=models_dict["analyst"],
-                model_skeptic=models_dict["skeptic"]
+                target_index=i,
+                llm_model=llm_model
             )
+            # --- End modification ---
 
             if "error" in results:
-                logger.error(f"Processing failed for original_index {original_idx}: {results['error']}")
+                logger.error(f"Processing failed for index {i}: {results['error']}")
                 continue
 
             final_decision = results.get("final_decision", "")
             dialogue = results.get("dialogue_log", [])
 
+            # Parse LLM prediction
             predicted_fraud_label = parse_decision_to_binary(final_decision)
 
+            # Compare prediction with actual
             is_correct = (predicted_fraud_label == actual_fraud_label)
             if is_correct:
                 correct_predictions += 1
 
             results_list.append({
-                "original_index": original_idx,  # 记录原始索引方便追溯
+                "index": i,
                 "actual_label": actual_fraud_label,
                 "predicted_label": predicted_fraud_label,
                 "is_correct": is_correct,
                 "final_decision_text": final_decision,
+                #"full_dialogue_json": json.dumps(dialogue)
                 "full_dialogue": format_dialogue_to_text(dialogue)
             })
 
-            # --- 新增清理逻辑 ---
-            del results  # 删除结果对象引用
-            import gc
-            gc.collect()  # 强制触发 Python 垃圾回收
-            # 如果你使用了 torch 等库，还可以加上：
-            import torch
-            torch.cuda.empty_cache()
-            # ------------------
-
         except Exception as e:
-            logger.error(f"Critical error processing batch row {idx}: {e}", exc_info=True)
+            logger.error(f"Critical error processing index {i}: {e}", exc_info=True)
 
-    # --- Step 4: Save results ---
+    # --- Step 4: Save results and print report ----
     if not results_list:
-        logger.error("No successful results generated.")
+        logger.error("No successful results generated. Check model output or logs above.")
+        logger.error("No successful results generated. Check model output or logs above.")
         return
 
     df_results = pd.DataFrame(results_list)
     df_results.to_csv(OUTPUT_CSV_FILE, index=False, encoding='utf-8-sig')
 
-    final_accuracy = (correct_predictions / len(df_batch)) * 100
+    logger.info("--- Batch processing completed ---")
+    logger.info(f"Detailed results (including natural language dialogue) saved to: {OUTPUT_CSV_FILE}")
+
+    # Calculate final accuracy
+    final_accuracy = (correct_predictions / num_to_run) * 100
 
     print("\n" + "=" * 30)
     print("--- Final Accuracy Report ---")
     print("=" * 30)
-    print(f"Total processed:      {len(df_batch)}")
-    print(f"Fraud samples:        {len(sample_fraud)}")
-    print(f"Normal samples:       {len(sample_normal)}")
-    print(f"Correct predictions:  {correct_predictions}")
-    print(f"Accuracy:             {final_accuracy:.2f}%")
+    print(f"Total transactions processed: {num_to_run}")
+    print(f"Correct predictions:        {correct_predictions}")
+    print(f"Accuracy:                   {final_accuracy:.2f}%")
     print("=" * 30 + "\n")
-    print(f"Results saved to: {OUTPUT_CSV_FILE}")
 
 
 if __name__ == "__main__":
+    # Ensure this script is not executed while the Flask app is running
+    logger.info("--- [Mode 2: Batch Evaluation] ---")
+
     run_batch_evaluation()
