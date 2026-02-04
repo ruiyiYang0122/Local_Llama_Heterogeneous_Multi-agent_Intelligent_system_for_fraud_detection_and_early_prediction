@@ -90,42 +90,51 @@ def run_mas_orchestration(target_index=None, llm_model=None):
                      f"Successfully generated evidence package for transaction {target_transaction_id}.")
 
         # === 8. Form Initial Hypothesis (CA) ===
-        # ==================== 修改开始：多轮辩论逻辑 ====================
-        MAX_DEBATE_ROUNDS = 2  # 最大辩论轮次
+        MAX_DEBATE_ROUNDS = 2
         current_round = 1
         is_consensus_reached = False
 
-        # 初始步骤：形成第一版假设
         recorder.log("CA", "CoordinatorAgent", "Info", "Forming initial hypothesis...")
         hypothesis = coordinator_agent.form_initial_hypothesis(evidence_package)
+
+        # [NEW] 显式记录初始假设 (防止 CoordinatorAgent 内部没有记录)
+        recorder.log("CA", "CoordinatorAgent", "Hypothesis", f"Initial Hypothesis: {hypothesis}")
 
         while current_round <= MAX_DEBATE_ROUNDS and not is_consensus_reached:
             recorder.log("SYS", "System", "Round", f"--- Starting Debate Round {current_round} ---")
 
-            # Reviewer 针对当前假设提出质疑
+            # --- Reviewer 提出质疑 ---
             critique = reviewer_agent.critique_hypothesis(evidence_package, hypothesis, current_round)
 
-            # Coordinator 综合质疑，尝试修正决定
+            # [NEW] 关键修改：将质疑内容写入日志
+            recorder.log("ReA", "ReviewerAgent", "Critique", f"Round {current_round} Critique: {critique}")
+
+            # --- Coordinator 修正决定 ---
             new_decision = coordinator_agent.synthesize_decision(hypothesis, critique, current_round)
 
-            # 检测是否达成共识：如果 Coordinator 认为无需再辩论，或决定已稳定
+            # [NEW] 关键修改：将修正后的决定写入日志
+            recorder.log("CA", "CoordinatorAgent", "Decision", f"Round {current_round} Decision: {new_decision}")
+
+            # 检测共识
             if "CONSENSUS_REACHED" in new_decision or new_decision.strip() == hypothesis.strip():
                 is_consensus_reached = True
                 final_decision = new_decision.replace("CONSENSUS_REACHED", "").strip()
                 recorder.log("SYS", "System", "Info", f"Consensus reached at round {current_round}.")
             else:
-                hypothesis = new_decision  # 将修正后的决定作为下一轮的基准
+                hypothesis = new_decision
                 current_round += 1
 
         if not is_consensus_reached:
             recorder.log("SYS", "System", "Info", "Reached max rounds. Finalizing decision.")
             final_decision = hypothesis
-        # ==================== 修改结束 ====================
 
         # === 11. Generate Report (RA) ===
         recorder.log("RA", "ReportAgent", "Task",
                      "Received final decision. Generating executive report...")
         report_markdown = report_agent.generate_report(final_decision, evidence_package)
+
+        # [NEW] 关键修改：将最终报告全文写入日志
+        recorder.log("RA", "ReportAgent", "FinalReport", f"Generated Report:\n{report_markdown}")
 
         # === 12. Validate Output ===
         if not report_markdown or len(report_markdown.strip()) < 50:
@@ -141,14 +150,13 @@ def run_mas_orchestration(target_index=None, llm_model=None):
             "final_decision": final_decision,
             "final_report": report_markdown,
             "dialogue_log": recorder.dialogue,
-            "evidence_package": evidence_package  # Optional: include for debugging
+            "evidence_package": evidence_package
         }
 
     except Exception as e:
         logger.error(f"MAS Orchestration failed: {e}", exc_info=True)
         recorder.log("SYS", "System", "Error", f"Orchestration failed: {str(e)}")
 
-        # Return error in consistent format
         return {
             "error": str(e),
             "final_decision": "",
