@@ -5,7 +5,14 @@ import os
 from agents.base_agent import BaseAgent
 
 # Define paths
-DATA_PATH = './data'
+# --- FIX: 使用绝对路径，彻底解决 "FileNotFoundError" ---
+# 获取当前文件 (tool_agents.py) 的绝对路径
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+# 回退一级到项目根目录 (假设结构是 project/agents/tool_agents.py)
+PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
+# 定位 data 文件夹
+DATA_PATH = os.path.join(PROJECT_ROOT, 'data')
+
 TRAIN_SAMPLE_PATH = f'{DATA_PATH}/train_sample.parquet'
 TEST_SAMPLE_PATH = f'{DATA_PATH}/test_sample.parquet'
 
@@ -90,7 +97,11 @@ class FeatureAgent(BaseAgent):
                 customer_history = self.df_train_sample[self.df_train_sample['customer'] == customer_val]
                 if not customer_history.empty:
                     # --- FIX: Generate new evidence ---
-                    contextual_evidence['avg_transaction_amt_for_customer'] = round(customer_history['amount'].mean(), 2)
+                    #contextual_evidence['avg_transaction_amt_for_customer'] = round(customer_history['amount'].mean(), 2)
+                    amt = pd.to_numeric(customer_history["amount"], errors="coerce").astype("float64")
+                    amt = amt[np.isfinite(amt)]  # 过滤 NaN/inf/-inf
+                    contextual_evidence["avg_transaction_amt_for_customer"] = round(float(amt.mean()), 2) if len(amt) else 0.0
+
                     contextual_evidence['total_past_transactions_for_customer'] = len(customer_history)
                     contextual_evidence['past_fraud_count_for_customer'] = int(customer_history['fraud'].sum())
                     contextual_evidence['most_frequent_category_for_customer'] = customer_history['category'].mode().iloc[0] if not customer_history['category'].mode().empty else 'N/A'
@@ -108,7 +119,11 @@ class FeatureAgent(BaseAgent):
                     is_new_for_merchant = customer_val not in merchant_history['customer'].unique()
                     contextual_evidence['is_new_customer_for_merchant'] = is_new_for_merchant
                     contextual_evidence['total_transactions_at_merchant'] = len(merchant_history)
-                    contextual_evidence['fraud_rate_at_merchant'] = round(merchant_history['fraud'].mean(), 3)
+                    #contextual_evidence['fraud_rate_at_merchant'] = round(merchant_history['fraud'].mean(), 3)
+                    fr = pd.to_numeric(merchant_history["fraud"], errors="coerce").astype("float64")
+                    fr = fr[np.isfinite(fr)]
+                    contextual_evidence["fraud_rate_at_merchant"] = round(float(fr.mean()), 3) if len(fr) else 0.0
+
                 else:
                     contextual_evidence['is_new_customer_for_merchant'] = True
                     contextual_evidence['total_transactions_at_merchant'] = 0
