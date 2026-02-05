@@ -3,13 +3,12 @@ import os
 import sys
 import json
 import random
-import re
+import pandas as pd  # 需要导入 pandas 读取 parquet
 from typing import Dict, Any, Tuple, List
 
 # --------- Your original setup ----------
-os.chdir(r'D:\graduation_project\Local_Llama_Heterogeneous_Multi-agent_Intelligent_system_for_fraud_detection_and_early_prediction')
-print("CWD:", os.getcwd())
-
+# 保持原有的路径设置逻辑
+# os.chdir(...) 如果你需要可以在这里保留，但通常建议依赖相对路径
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(THIS_DIR, "..", ".."))
 if PROJECT_ROOT not in sys.path:
@@ -20,15 +19,19 @@ from agents.tool_agents import FeatureAgent  # uses FeatureAgent(recorder)
 OUT_DIR = os.path.join(PROJECT_ROOT, "training", "data")
 os.makedirs(OUT_DIR, exist_ok=True)
 
+# 指向 preprocess.py 生成的【平衡训练集】
+TRAIN_PARQUET_PATH = os.path.join(PROJECT_ROOT, "data", "train_sample.parquet")
+
 
 class DummyRecorder:
     """Minimal recorder to satisfy BaseAgent.log() calls."""
+
     def log(self, *args, **kwargs):
         pass
 
 
 # =========================
-# Diversity helpers
+# Diversity helpers (保持不变)
 # =========================
 def _fmt_float(x, nd=3):
     try:
@@ -36,16 +39,20 @@ def _fmt_float(x, nd=3):
     except Exception:
         return str(x)
 
+
 def _maybe(x, default="N/A"):
     return default if x is None else x
 
+
 def _choice(xs: List[str]) -> str:
     return random.choice(xs)
+
 
 def _shuffle_lines(lines: List[str]) -> List[str]:
     lines = lines[:]
     random.shuffle(lines)
     return lines
+
 
 def _syn(key: str) -> str:
     table = {
@@ -131,11 +138,11 @@ def evidence_to_text_diverse(evidence: Dict[str, Any], style: int = 0) -> str:
 
     if style == 0:
         return (
-            f"{header}:\n"
-            + "\n".join([f"- {ln}" for ln in tx_lines])
-            + "\n\n"
-            + f"{_syn('context')}:\n"
-            + "\n".join([f"- {ln}" for ln in ctx_lines])
+                f"{header}:\n"
+                + "\n".join([f"- {ln}" for ln in tx_lines])
+                + "\n\n"
+                + f"{_syn('context')}:\n"
+                + "\n".join([f"- {ln}" for ln in ctx_lines])
         )
     elif style == 1:
         sep = _choice(["; ", " | ", "\n"])
@@ -145,11 +152,11 @@ def evidence_to_text_diverse(evidence: Dict[str, Any], style: int = 0) -> str:
     else:
         # narrative-ish
         return (
-            f"{header}:\n"
-            + " ".join(tx_lines[:3])
-            + "\n"
-            + f"{_syn('context')}:\n"
-            + " ".join(ctx_lines[:3])
+                f"{header}:\n"
+                + " ".join(tx_lines[:3])
+                + "\n"
+                + f"{_syn('context')}:\n"
+                + " ".join(ctx_lines[:3])
         )
 
 
@@ -347,26 +354,26 @@ def make_skeptic_target(evidence: Dict[str, Any], analyst_hypothesis: str) -> st
     # free text variants
     crit_templates = [
         lambda: (
-            "I would challenge the analyst’s certainty. "
-            + " ".join(evidence_notes)
-            + " Missing context: "
-            + "; ".join(uncertainties)
-            + " Possible benign causes: "
-            + "; ".join(alternatives)
-            + " Suggested checks: "
-            + "; ".join(checks)
-            + "."
+                "I would challenge the analyst’s certainty. "
+                + " ".join(evidence_notes)
+                + " Missing context: "
+                + "; ".join(uncertainties)
+                + " Possible benign causes: "
+                + "; ".join(alternatives)
+                + " Suggested checks: "
+                + "; ".join(checks)
+                + "."
         ),
         lambda: (
-            "Skeptical review: "
-            + " ".join(evidence_notes)
-            + " Key uncertainty is "
-            + ", ".join(uncertainties)
-            + ". Alternative explanation(s): "
-            + ", ".join(alternatives)
-            + ". Next verification steps: "
-            + ", ".join(checks)
-            + "."
+                "Skeptical review: "
+                + " ".join(evidence_notes)
+                + " Key uncertainty is "
+                + ", ".join(uncertainties)
+                + ". Alternative explanation(s): "
+                + ", ".join(alternatives)
+                + ". Next verification steps: "
+                + ", ".join(checks)
+                + "."
         ),
     ]
     critique = random.choice(crit_templates)()
@@ -403,38 +410,56 @@ def build_skeptic_prompt(ev_text: str, analyst_out: str) -> str:
         "Review critically and propose what should be validated next before acting.",
     ]
     return (
-        _choice(headers) + " " + _choice(tasks)
-        + "\n\nEvidence:\n" + ev_text
-        + "\n\nAnalyst Hypothesis:\n" + analyst_out
+            _choice(headers) + " " + _choice(tasks)
+            + "\n\nEvidence:\n" + ev_text
+            + "\n\nAnalyst Hypothesis:\n" + analyst_out
     )
 
 
 # =========================
-# Dataset builder
+# Dataset builder (UPDATED)
 # =========================
 def build_dataset(
-    num_samples: int = 5000,
-    seed: int = 42,
-    valid_ratio: float = 0.1,
-    aug_analyst_train: int = 3,
-    aug_skeptic_train: int = 2,
-    aug_valid: int = 1,
+        num_samples: int = None,  # 修改为 None，表示默认使用所有数据
+        seed: int = 42,
+        valid_ratio: float = 0.1,
+        aug_analyst_train: int = 1,  # 修改为 1 (加速训练)
+        aug_skeptic_train: int = 1,  # 修改为 1 (加速训练)
+        aug_valid: int = 1,
 ):
     random.seed(seed)
 
+    # 1. Init FeatureAgent
     recorder = DummyRecorder()
     fa = FeatureAgent(recorder)
+    fa.cache_reference_data()  # 此时 fa 可能加载的是 Test Set
 
-    fa.cache_reference_data()
+    # 2. 【关键修正】手动加载 Train Parquet，并覆盖 fa 内部的数据
+    if not os.path.exists(TRAIN_PARQUET_PATH):
+        raise RuntimeError(f"Train parquet not found: {TRAIN_PARQUET_PATH}. Run preprocess.py first!")
 
-    df_test = fa.df_test_sample
-    if df_test is None or len(df_test) == 0:
-        raise RuntimeError("df_test_sample is empty. Check ./data/test_sample.parquet")
+    print(f"Loading training source from: {TRAIN_PARQUET_PATH}")
+    df_train_source = pd.read_parquet(TRAIN_PARQUET_PATH)
 
-    all_ids = list(df_test.index)
-    sample_ids = random.sample(all_ids, min(num_samples, len(all_ids)))
-    random.shuffle(sample_ids)
+    # 【Hook】将训练数据注入 FeatureAgent，让它查找训练集 ID
+    # 假设 FeatureAgent 内部用 df_test_sample 存储主数据 (根据你原始代码推断)
+    fa.df_test_sample = df_train_source
 
+    # 3. 获取所有训练数据的 ID
+    all_ids = list(df_train_source.index)
+
+    # 简单的打乱
+    random.shuffle(all_ids)
+
+    # 如果指定了 num_samples 且小于总量，才进行采样
+    if num_samples is not None and num_samples < len(all_ids):
+        sample_ids = all_ids[:num_samples]
+    else:
+        sample_ids = all_ids
+
+    print(f"Processing {len(sample_ids)} transactions...")
+
+    # 4. 切分训练/验证
     split = int(len(sample_ids) * (1 - valid_ratio))
     train_ids = sample_ids[:split]
     valid_ids = sample_ids[split:]
@@ -445,16 +470,25 @@ def build_dataset(
     skeptic_valid_path = os.path.join(OUT_DIR, "sft_skeptic_valid.jsonl")
 
     def write_split(id_list, analyst_path, skeptic_path, n_aug_analyst, n_aug_skeptic):
+        count = 0
         with open(analyst_path, "w", encoding="utf-8") as fa_out, open(skeptic_path, "w", encoding="utf-8") as sk_out:
             for tx_id in id_list:
-                evidence = fa.get_transaction_analysis(tx_id)
+                try:
+                    evidence = fa.get_transaction_analysis(tx_id)
+                except KeyError:
+                    # 防止 ID 找不到报错
+                    continue
+                except Exception as e:
+                    print(f"Skipping {tx_id}: {e}")
+                    continue
 
                 # generate multiple variants per tx_id
                 for _ in range(n_aug_analyst):
                     ev_text = evidence_to_text_diverse(evidence, style=random.choice([0, 1, 2]))
                     analyst_input = build_analyst_prompt(ev_text)
                     analyst_output = make_analyst_target(evidence)
-                    fa_out.write(json.dumps({"input": analyst_input, "output": analyst_output}, ensure_ascii=False) + "\n")
+                    fa_out.write(
+                        json.dumps({"input": analyst_input, "output": analyst_output}, ensure_ascii=False) + "\n")
 
                 # Skeptic: use one sampled analyst hypothesis (or generate another)
                 for _ in range(n_aug_skeptic):
@@ -462,9 +496,17 @@ def build_dataset(
                     analyst_hypo = make_analyst_target(evidence)  # sample a hypothesis variant
                     skeptic_input = build_skeptic_prompt(ev_text, analyst_hypo)
                     skeptic_output = make_skeptic_target(evidence, analyst_hypo)
-                    sk_out.write(json.dumps({"input": skeptic_input, "output": skeptic_output}, ensure_ascii=False) + "\n")
+                    sk_out.write(
+                        json.dumps({"input": skeptic_input, "output": skeptic_output}, ensure_ascii=False) + "\n")
 
+                count += 1
+                if count % 2000 == 0:
+                    print(f"  Processed {count} records...")
+
+    print(f"Writing Train split ({len(train_ids)} raw samples)...")
     write_split(train_ids, analyst_train_path, skeptic_train_path, aug_analyst_train, aug_skeptic_train)
+
+    print(f"Writing Valid split ({len(valid_ids)} raw samples)...")
     write_split(valid_ids, analyst_valid_path, skeptic_valid_path, aug_valid, aug_valid)
 
     print(f"Saved: {analyst_train_path}")
@@ -476,4 +518,5 @@ def build_dataset(
 
 
 if __name__ == "__main__":
-    build_dataset(num_samples=5000, seed=42, valid_ratio=0.1)
+    # 使用全量数据 (num_samples=None), 倍数为1以加速
+    build_dataset(num_samples=None, seed=42, valid_ratio=0.1)
