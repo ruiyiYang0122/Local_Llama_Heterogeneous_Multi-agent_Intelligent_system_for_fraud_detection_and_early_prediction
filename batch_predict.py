@@ -1,3 +1,7 @@
+
+Folder highlights
+Code supports a Local Llama fraud detection system using Analyst/Skeptic LLMs and tool agents, with prediction results available in CSV format.
+
 # File: batch_predict.py
 import os
 import re
@@ -11,12 +15,15 @@ from tqdm import tqdm
 
 # --- 1. Configuration ---
 
-# This configuration must match app.py exactly
-MODEL_GGUF_FILE = "meta-llama-3-8b-instruct.Q5_K_M.gguf"
-MODEL_PATH = f"./models/{MODEL_GGUF_FILE}"
+# 定义两个模型的名称
+ANALYST_MODEL_FILE = "llama-3-8b-q4_k_m_analyst.gguf"  # 替换为你实际的 Analyst 模型文件名
+SKEPTIC_MODEL_FILE = "llama-3-8b-q4_k_m_skeptic.gguf"  # 替换为你实际的 Skeptic 模型文件名
+
+ANALYST_MODEL_PATH = f"./models/{ANALYST_MODEL_FILE}"
+SKEPTIC_MODEL_PATH = f"./models/{SKEPTIC_MODEL_FILE}"
 
 # Set the number of transactions
-TRANSACTIONS_TO_TEST = 1
+TRANSACTIONS_TO_TEST = 20
 
 # Output filename
 OUTPUT_CSV_FILE = "batch_prediction_results_with_dialogue.csv"
@@ -153,49 +160,85 @@ def parse_decision_to_binary(decision_text):
 
 def run_batch_evaluation():
     logger.info("--- Batch evaluation started ---")
-    llm_model = load_local_model(MODEL_PATH)
 
-    if not llm_model:
-        logger.error("Local model failed to load.")
-        # Continue anyway to allow fallback testing if needed
+    # 分别加载两个模型
+    logger.info(f"Loading Analyst Model from {ANALYST_MODEL_PATH}...")
+    analyst_llm = load_local_model(ANALYST_MODEL_PATH)
 
-    # Load test data
-    logger.info(f"Loading test data from {TEST_SAMPLE_PATH}...")
+    logger.info(f"Loading Skeptic Model from {SKEPTIC_MODEL_PATH}...")
+    skeptic_llm = load_local_model(SKEPTIC_MODEL_PATH)
+
+    if not analyst_llm or not skeptic_llm:
+        logger.error("One or both models failed to load. Aborting.")
+        return
+
+    # === 修复 1: 加载数据文件 ===
+    logger.info(f"Loading dataset from {TEST_SAMPLE_PATH}...")
     try:
-        df_test = pd.read_parquet(TEST_SAMPLE_PATH)
-    except FileNotFoundError:
-        logger.error(f"Error: {TEST_SAMPLE_PATH} not found.")
+        if str(TEST_SAMPLE_PATH).endswith('.parquet'):
+            df_full = pd.read_parquet(TEST_SAMPLE_PATH)
+        else:
+            df_full = pd.read_csv(TEST_SAMPLE_PATH)
+    except Exception as e:
+        logger.error(f"Failed to load dataset: {e}")
         return
+    # ==========================
 
-    if 'fraud' not in df_test.columns:
-        logger.error("Error: 'fraud' column not found in test_sample.parquet.")
-        return
+    # === 分层采样逻辑 (修复版) ===
+    # 1. 分离黑白样本
+    df_fraud = df_full[df_full['fraud'] == 1]
+    df_normal = df_full[df_full['fraud'] == 0]
+    
+    logger.info(f"Dataset stats - Fraud: {len(df_fraud)}, Normal: {len(df_normal)}")
 
-    num_available = len(df_test)
-    num_to_run = min(num_available, TRANSACTIONS_TO_TEST)
-    logger.info(f"Will process {num_to_run} transactions...")
+    # 2. 设定目标数量
+    target_total = TRANSACTIONS_TO_TEST
+    n_fraud = min(len(df_fraud), target_total // 2)
+    n_normal = target_total - n_fraud
+    
+    # 3. 随机抽取
+    sample_fraud = df_fraud.sample(n=n_fraud, random_state=42) 
+    sample_normal = df_normal.sample(n=n_normal, random_state=42)
+    
+    # 4. 合并并再次打乱
+    # === 修复 2: 去掉 reset_index(drop=True)，保留原始索引 ===
+    # 这样 df_test.index 就包含了原始数据中的行号
+    df_test = pd.concat([sample_fraud, sample_normal]).sample(frac=1, random_state=42)
+    
+    num_to_run = len(df_test)
+    logger.info(f"Created balanced test batch: {num_to_run} transactions ({len(sample_fraud)} Fraud, {len(sample_normal)} Normal)")
+    # === 结束修改 ===
 
     results_list = []
     correct_predictions = 0
 
+    # 使用 range(num_to_run) 遍历 df_test 的行
     for i in tqdm(range(num_to_run), desc="Batch Processing"):
         try:
-            actual_fraud_label = df_test.iloc[i]['fraud']
+            # 获取当前行的数据对象
+            current_row = df_test.iloc[i]
+            
+            # === 修复 3: 获取原始索引 ===
+            # original_index 是该行在原始文件中的行号
+            original_index = df_test.index[i] 
+
+            actual_fraud_label = current_row['fraud']
 
             # Run orchestration
+            # 将 原始索引 传给 orchestration，确保它读取正确的数据行
             results = run_mas_orchestration(
-                target_index=i,
-                llm_model=llm_model
+                target_index=original_index,  # <--- 修正：使用原始索引
+                analyst_model=analyst_llm,
+                skeptic_model=skeptic_llm
             )
 
             if "error" in results:
-                logger.error(f"Processing failed for index {i}: {results['error']}")
+                logger.error(f"Processing failed for index {original_index}: {results['error']}")
                 continue
 
             final_decision = results.get("final_decision", "")
             dialogue = results.get("dialogue_log", [])
 
-            # Parse prediction (使用增强版解析函数)
             predicted_fraud_label = parse_decision_to_binary(final_decision)
 
             is_correct = (predicted_fraud_label == actual_fraud_label)
@@ -203,17 +246,18 @@ def run_batch_evaluation():
                 correct_predictions += 1
 
             results_list.append({
-                "index": i,
+                "index": original_index, # 记录原始索引方便追溯
                 "actual_label": actual_fraud_label,
                 "predicted_label": predicted_fraud_label,
                 "is_correct": is_correct,
                 "final_decision_text": final_decision,
-                # 格式化完整对话
                 "full_dialogue": format_dialogue_to_text(dialogue)
             })
 
         except Exception as e:
             logger.error(f"Critical error processing index {i}: {e}", exc_info=True)
+
+    # ... (后续保存代码保持不变)
 
     if not results_list:
         logger.error("No successful results generated.")
