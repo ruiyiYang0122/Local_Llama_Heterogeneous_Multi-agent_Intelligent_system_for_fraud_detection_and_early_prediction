@@ -1,3 +1,7 @@
+
+Folder highlights
+Code defines Agent classes for fraud analysis, including FeatureAgent, LLM-based agents like CoordinatorAgent, and a ReportAgent.
+
 # File: agents/tool_agents.py
 import pandas as pd
 import numpy as np
@@ -5,16 +9,9 @@ import os
 from agents.base_agent import BaseAgent
 
 # Define paths
-# --- FIX: 使用绝对路径，彻底解决 "FileNotFoundError" ---
-# 获取当前文件 (tool_agents.py) 的绝对路径
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-# 回退一级到项目根目录 (假设结构是 project/agents/tool_agents.py)
-PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
-# 定位 data 文件夹
-DATA_PATH = os.path.join(PROJECT_ROOT, 'data')
-
+DATA_PATH = './data'
 TRAIN_SAMPLE_PATH = f'{DATA_PATH}/train_sample.parquet'
-TEST_SAMPLE_PATH = f'{DATA_PATH}/test_sample.parquet'
+TEST_SAMPLE_PATH = f'{DATA_PATH}/balanced_data_shuffled.parquet'
 
 
 class FeatureAgent(BaseAgent):
