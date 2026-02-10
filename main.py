@@ -1,3 +1,7 @@
+
+Folder highlights
+Code supports a Local Llama fraud detection system using Analyst/Skeptic LLMs and tool agents, with prediction results available in CSV format.
+
 # File: main.py
 from flask import current_app
 import os
@@ -6,7 +10,7 @@ from agents.llm_agents import CoordinatorAgent, ReviewerAgent, ReportAgent
 from utils.recorder import DialogueRecorder
 
 
-def run_mas_orchestration(target_index=None, llm_model=None):
+def run_mas_orchestration(target_index, analyst_model=None, skeptic_model=None):
     """
     Orchestrates the entire MAS flow using LOCAL GGUF model ONLY.
 
@@ -35,8 +39,9 @@ def run_mas_orchestration(target_index=None, llm_model=None):
             logging.basicConfig(level=logging.INFO)
 
     # === 2. Validate Input ===
-    if llm_model is None:
-        error_msg = "ERROR: llm_model is required! Please load a GGUF model first."
+    # 检查两个模型是否都已加载
+    if analyst_model is None or skeptic_model is None:
+        error_msg = "ERROR: Both analyst_model and skeptic_model are required!"
         logger.error(error_msg)
         return {
             "error": error_msg,
@@ -49,15 +54,22 @@ def run_mas_orchestration(target_index=None, llm_model=None):
     recorder = DialogueRecorder()
 
     try:
-        recorder.log("SYS", "System", "Info", "MAS Orchestration Booting Up...")
+        recorder.log("SYS", "System", "Info", "MAS Orchestration Booting Up with Heterogeneous Models...")
 
-        # === 3. Initialize Agents (NO api_key needed) ===
+        # === 3. Initialize Agents ===
+        # FeatureAgent 不需要模型
         feature_agent = FeatureAgent(recorder)
-        coordinator_agent = CoordinatorAgent(recorder, llm_model)
-        reviewer_agent = ReviewerAgent(recorder, llm_model)
-        report_agent = ReportAgent(recorder, llm_model)
+        
+        # CoordinatorAgent (Analyst) 使用 analyst_model
+        coordinator_agent = CoordinatorAgent(recorder, analyst_model)
+        
+        # ReviewerAgent (Skeptic) 使用 skeptic_model [关键修改]
+        reviewer_agent = ReviewerAgent(recorder, skeptic_model)
+        
+        # ReportAgent 通常由 Analyst 兼任或使用主模型，所以使用 analyst_model
+        report_agent = ReportAgent(recorder, analyst_model)
 
-        recorder.log("SYS", "System", "Info", "Initializing agents (FA, CA, ReA, RA)...")
+        recorder.log("SYS", "System", "Info", "Initializing agents (FA, CA[Analyst], ReA[Skeptic], RA)...")
 
         # === 4. Cache Reference Data (FA) ===
         recorder.log("CA", "CoordinatorAgent", "Task",
