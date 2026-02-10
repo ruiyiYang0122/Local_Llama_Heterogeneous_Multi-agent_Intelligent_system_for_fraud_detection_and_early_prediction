@@ -1,7 +1,3 @@
-
-Folder highlights
-Code supports a Local Llama fraud detection system using Analyst/Skeptic LLMs and tool agents, with prediction results available in CSV format.
-
 # File: batch_predict.py
 import os
 import re
@@ -109,50 +105,53 @@ def load_local_model(model_path):
 
 # --- 3. Result Parsing Helper Functions (修复版) ---
 
+import re # 确保文件顶部有 import re
+
 def parse_decision_to_binary(decision_text):
     """
-    将 LLM 的自然语言决策转换为二进制结果。
-
-    规则：
-    1 (Fraud): High Risk, Critical Risk
-    0 (Normal): Low Risk, Medium Risk
+    终极版解析器：免疫 "If..." 条件句陷阱，精准提取模型最终决定。
     """
     if not decision_text:
         return 0
 
-    decision_lower = decision_text.lower()
+    # === 1. 最高优先级：XML 强制标签 ===
+    tag_match = re.search(r"<DECISION>\s*(FRAUD|LEGITIMATE)\s*</DECISION>", decision_text, re.IGNORECASE)
+    if tag_match:
+        val = tag_match.group(1).upper()
+        return 1 if val == "FRAUD" else 0
 
-    # === 增强的正则匹配逻辑 ===
-
-    # 1. 欺诈/高风险模式
-    high_risk_patterns = [
-        r"(critical|high)\s*risk",  # "High Risk"
-        r"risk\s*is\s*(critical|high)",  # "Risk is High"
-        r"risk\s*level\s*:\s*(critical|high)",  # "Risk Level: High"
-        r"flagged\s*as\s*fraud"  # "Flagged as fraud"
-    ]
-
-    # 2. 正常/低风险模式
-    low_risk_patterns = [
-        r"(low|medium)\s*risk",  # "Low Risk"
-        r"risk\s*is\s*(low|medium)",  # "Risk is Low" (匹配你的情况)
-        r"risk\s*updated\s*to\s*(low|medium)",  # "Risk updated to LOW" (精确匹配你的情况)
-        r"risk\s*level\s*:\s*(low|medium)",  # "Risk Level: Low"
-        r"not\s*fraud"  # "Not fraud"
-    ]
-
-    # 优先检查高风险
-    for pattern in high_risk_patterns:
-        if re.search(pattern, decision_lower):
+    # === 2. 次高优先级：DECISION: 关键字匹配 ===
+    # 匹配 "DECISION: Low Risk", "DECISION: Possible Fraud" 等
+    dec_match = re.search(r"DECISION:\s*([^\n]+)", decision_text, re.IGNORECASE)
+    if dec_match:
+        val = dec_match.group(1).lower()
+        if re.search(r"(fraud|high\s*risk|medium\s*risk)", val): 
             return 1
-
-    # 检查低风险
-    for pattern in low_risk_patterns:
-        if re.search(pattern, decision_lower):
+        if re.search(r"(legitimate|low\s*risk|normal|clean)", val):
             return 0
 
-    # 如果无法解析
-    logger.warning(f"Unable to parse decision: '{decision_text[:50]}...' - Defaulting to 0 (Non-Fraud)")
+    # === 3. 兜底方案：句子级语义分析 (跳过条件句) ===
+    # 将文本按句号或换行符分割
+    sentences = re.split(r'[.\n]', decision_text)
+    
+    # 从最后一句开始往前找（因为结论通常在最后）
+    for sent in reversed(sentences):
+        sent = sent.strip().lower()
+        if not sent: 
+            continue
+            
+        # 【关键修复】：如果这句话里包含 "if " (如果)，直接跳过，防止被模型背诵规则误导！
+        if "if " in sent and "fraud" in sent:
+            continue
+        
+        # 检查高风险词汇
+        if re.search(r"\b(fraud|high risk|medium risk)\b", sent):
+            return 1
+        # 检查低风险词汇
+        if re.search(r"\b(legitimate|low risk|not fraud|clean)\b", sent):
+            return 0
+
+    # 如果用尽所有方法都找不到，默认返回 0
     return 0
 
 
