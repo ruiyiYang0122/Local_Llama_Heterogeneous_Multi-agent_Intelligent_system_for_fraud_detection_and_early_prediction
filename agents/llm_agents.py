@@ -1,3 +1,7 @@
+
+Folder highlights
+Code defines Agent classes for fraud analysis, including FeatureAgent, LLM-based agents like CoordinatorAgent, and a ReportAgent.
+
 # File: agents/llm_agents.py
 import json
 import pandas as pd
