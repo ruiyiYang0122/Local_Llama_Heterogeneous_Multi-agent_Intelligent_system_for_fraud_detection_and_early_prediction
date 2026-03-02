@@ -1,7 +1,3 @@
-
-Folder highlights
-Code and data support a fraud detection system using heterogeneous Llama GGUF models for multi-agent orchestration.
-
 # File: batch_predict.py
 import os
 import re
