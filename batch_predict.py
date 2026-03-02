@@ -1,3 +1,7 @@
+
+Folder highlights
+Code and data support a fraud detection system using heterogeneous Llama GGUF models for multi-agent orchestration.
+
 # File: batch_predict.py
 import os
 import re
@@ -12,14 +16,19 @@ from tqdm import tqdm
 # --- 1. Configuration ---
 
 # 定义两个模型的名称
-ANALYST_MODEL_FILE = "llama-3-8b-q4_k_m_analyst.gguf"  # 替换为你实际的 Analyst 模型文件名
-SKEPTIC_MODEL_FILE = "llama-3-8b-q4_k_m_skeptic.gguf"  # 替换为你实际的 Skeptic 模型文件名
+ANALYST_MODEL_FILE = "qwen2.5-1.5b-q4_k_m_analyst.gguf"  # 替换为你实际的 Analyst 模型文件名
+SKEPTIC_MODEL_FILE = "qwen2.5-1.5b-q4_k_m_skeptic.gguf"  # 替换为你实际的 Skeptic 模型文件名
+
+
+#ANALYST_MODEL_FILE = "meta-llama-3-8b-instruct.Q5_K_M.gguf"  # 替换为你实际的 Analyst 模型文件名
+#SKEPTIC_MODEL_FILE = "meta-llama-3-8b-instruct.Q5_K_M.gguf"
+
 
 ANALYST_MODEL_PATH = f"./models/{ANALYST_MODEL_FILE}"
 SKEPTIC_MODEL_PATH = f"./models/{SKEPTIC_MODEL_FILE}"
 
 # Set the number of transactions
-TRANSACTIONS_TO_TEST = 20
+TRANSACTIONS_TO_TEST = 200
 
 # Output filename
 OUTPUT_CSV_FILE = "batch_prediction_results_with_dialogue.csv"
