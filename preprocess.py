@@ -5,21 +5,21 @@ import os
 
 # --- Configuration ---
 DATA_PATH = './data'
-# 原始大文件路径 (请确保这里是你 59万条的那份完整数据)
+# The original large file path 
 TRANS_PATH = f'{DATA_PATH}/bs140513_032310.csv'
 
-# 输出路径
-TRAIN_PARQUET = f'{DATA_PATH}/train_sample.parquet'  # 给 LLM 训练用 (平衡比例)
-TEST_PARQUET = f'{DATA_PATH}/test_sample.parquet'  # 给最终检验用 (真实比例)
+# output path
+TRAIN_PARQUET = f'{DATA_PATH}/train_sample.parquet'  # For LLM training (balanced ratio)
+TEST_PARQUET = f'{DATA_PATH}/test_sample.parquet'  # For final inspection (true proportion)
 
-# 类别特征 (保持不变)
+# For final inspection
 CATEGORICAL_FEATURES = [
     'age', 'gender', 'zipcodeOri', 'merchant', 'zipMerchant', 'category',
 ]
 
 
 def reduce_mem_usage(df):
-    """降低内存占用的辅助函数"""
+    """Auxiliary functions for reducing memory usage"""
     start_mem = df.memory_usage().sum() / 1024 ** 2
     for col in df.columns:
         col_type = df[col].dtype
@@ -57,16 +57,14 @@ def main():
 
     df = pd.read_csv(TRANS_PATH)
 
-    # 简单的列类型处理
+    # Simple column type processing
     for col in df.columns:
         if col in CATEGORICAL_FEATURES:
             df[col] = df[col].astype('object')
 
     df = reduce_mem_usage(df)
 
-    # ---------------------------------------------------------
-    # 核心策略：切分 Test Set (真实比例) 和 Train Set (平衡比例)
-    # ---------------------------------------------------------
+    # Divide the Test Set (true ratio) and the Train Set (balanced ratio)
     print("\n>>> Step 2: Splitting Datasets...")
 
     df_fraud = df[df['fraud'] == 1]
@@ -75,8 +73,8 @@ def main():
     print(f"   Total Fraud: {len(df_fraud)}")
     print(f"   Total Normal: {len(df_normal)}")
 
-    # A. 构建测试集 (Test Set) - 保持 1.2% 真实欺诈率
-    # 目标：1000个欺诈，按 1:82 匹配约 82000 个正常样本
+    # A. Build the Test Set - Maintain a real fraud rate of 1.2%
+    # Objective: 1,000 frauds, matching approximately 82,000 normal samples at a ratio of 1:82
     TEST_FRAUD_COUNT = 1000
     if len(df_fraud) < TEST_FRAUD_COUNT:
         print("Warning: Not enough fraud samples for test set, using 20%.")
@@ -89,35 +87,31 @@ def main():
 
     df_test = pd.concat([test_fraud, test_normal]).sample(frac=1, random_state=42)
 
-    # B. 准备训练池 (剔除掉已经被选入测试集的数据)
+    # B. Prepare the training pool (eliminate the data that has already been selected into the test set)
     train_fraud_pool = df_fraud.drop(test_fraud.index)
     train_normal_pool = df_normal.drop(test_normal.index)
 
-    # C. 构建训练集 (Train Set) - 目标比例 1:3 (Fraud:Normal)
-    # 我们利用剩余所有的欺诈样本
+    # C. Build the training Set - target ratio 1:3 (Fraud:Normal)
+    # Utilize all the remaining fraud samples
     sft_fraud = train_fraud_pool.copy()
 
-    # 正常样本数量 = 欺诈样本数量 * 3
     # SFT_NORMAL_COUNT = len(sft_fraud) * 3
     SFT_NORMAL_COUNT = len(sft_fraud) * 1
 
-    # 从剩余的正常样本池中采样
+    # Sample from the remaining normal sample pool
     sft_normal = train_normal_pool.sample(n=SFT_NORMAL_COUNT, random_state=42)
 
     df_train = pd.concat([sft_fraud, sft_normal]).sample(frac=1, random_state=42)
 
-    # ---------------------------------------------------------
-    # 保存结果
-    # ---------------------------------------------------------
     print(f"\n>>> Step 3: Saving Parquet Files...")
 
-    # 保存测试集 (给 main.py / batch_predict.py 用)
+    # Save the test set (for main.py/batch_predict.py)
     df_test.to_parquet(TEST_PARQUET, index=True)
     print(f"   [TEST SET] Saved to {TEST_PARQUET}")
     print(f"   - Shape: {df_test.shape}")
     print(f"   - Fraud Rate: {df_test['fraud'].mean():.4%} (Should be approx 1.2%)")
 
-    # 保存训练集 (给 build_sft_dataset.py 用)
+    # Save the training set (for build_sft_dataset.py)
     df_train.to_parquet(TRAIN_PARQUET, index=True)
     print(f"   [TRAIN SET] Saved to {TRAIN_PARQUET}")
     print(f"   - Shape: {df_train.shape}")
@@ -128,3 +122,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
