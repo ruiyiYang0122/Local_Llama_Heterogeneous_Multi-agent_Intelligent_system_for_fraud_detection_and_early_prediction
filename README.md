@@ -84,7 +84,13 @@ TRANSACTIONS_TO_TEST = 200
 ```
 
 **B. Adjusting Maximum Debate Turns (Max Turns):**
-The maximum number of turns for the agent debate is typically set within the orchestration logic. Please open `main.py` (or the file where `run_mas_orchestration` is defined) and locate the variable controlling the debate loop (e.g., `max_turns` or `max_iterations`).
+The maximum number of turns for the agent debate is explicitly defined within the orchestration logic. Please open `main.py` and locate the `run_mas_orchestration` function. Under step `# === 8. Form Initial Hypothesis (CA) ===`, you can find the `MAX_DEBATE_ROUNDS` variable that controls the while loop:
+```python
+        # === 8. Form Initial Hypothesis (CA) ===
+        MAX_DEBATE_ROUNDS = 2  # <--- Modify this variable
+        current_round = 1
+        is_consensus_reached = False
+```
 Increasing this value allows the Analyst and Skeptic to engage in deeper debates but will increase inference time. Decreasing the value will yield faster execution but may result in less thorough analysis.
 
 ### 2. Running the Batch Evaluation
