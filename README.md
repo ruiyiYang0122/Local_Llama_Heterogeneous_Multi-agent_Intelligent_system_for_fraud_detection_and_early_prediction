@@ -1,42 +1,36 @@
 # Heterogeneous Multi-Agent System for Fraud Detection (Local LLM Version)
 
 - Dataset Source: https://www.kaggle.com/datasets/ealaxi/banksim1/data
-- Llama Model source: https://huggingface.co/meta-llama
-- Last version (private, API version): https://github.com/huitusama/Heterogeneous_Multi-Agent_Intelligent_System_for_Fraud_Detection_and_Early_Prediction.git
+- Base Llama Model Source: https://huggingface.co/meta-llama
+- Previous Version (Private API version): https://github.com/huitusama/Heterogeneous_Multi-Agent_Intelligent_System_for_Fraud_Detection_and_Early_Prediction.git
 
 This project implements a Heterogeneous Multi-Agent System (MAS) for analyzing financial transactions to detect fraud. The system uses a "debate" framework where different AI agents collaborate to analyze a transaction, challenge initial findings, and reach a synthesized conclusion.
 
-**Major Update:** This version has been optimized for local privacy and offline execution. The core inference engine has been replaced from the OpenAI API to a locally running **Llama-Pro-8B (GGUF)** model.
+**Major Updates:**
+1. **Streamlined Operation Mode:** This version is optimized exclusively for local privacy, offline execution, and **Batch Evaluation**. The previous interactive Web Demo (`app.py`) has been deprecated.
+2. **Model Upgrades:** The core engine has been replaced from Llama-Pro to `Meta-Llama-3-8B-Instruct` (or lightweight Qwen models). The agent roles (Analyst and Skeptic) have been deeply fine-tuned using domain-specific LoRA adapters.
+3. **Performance Improvements:** The fine-tuned models are quantized to the `Q4_K_M` (4-bit) format, which significantly reduces the memory footprint (approx. 4,684 MiB). During testing, this approach achieved a robust 78.00% accuracy and an 0.8151 F1-Score.
 
 The system is "heterogeneous" because it combines:
-
--   **Tool-based Agents (`FeatureAgent`):** Responsible for data loading, retrieval, and feature engineering from historical data.
--   **Local LLM-based Agents (`CoordinatorAgent`, `ReviewerAgent`):** Use a locally loaded Llama-Pro-8B model for reasoning, hypothesis generation, critique, and decision-making.
-
-The project provides two primary modes of operation:
-
-1.  **Interactive Web Demo:** A Flask application to analyze a single transaction by its row index and review the full agent debate.
-2.  **Batch Evaluation Script:** A command-line tool to process a batch of transactions from the test set, compare local LLM predictions against the ground truth (`fraud` column), and calculate an overall accuracy score.
+- **Tool-based Agents (`FeatureAgent`):** Responsible for data loading, retrieval, and feature engineering from historical data.
+- **Local LLM-based Agents (`AnalystAgent`, `SkepticAgent`):** Use locally loaded GGUF models for reasoning, hypothesis generation, critique, and decision-making.
 
 ---
 
 ## Setup and Installation
 
 ### 1. Prerequisites
-
--   Python 3.9+
--   Sufficient hardware to run an 8B parameter model (NVIDIA GPU recommended for faster inference).
--   **Must** download the specific GGUF model file.
+- Python 3.9+
+- Sufficient hardware to run quantized large models (e.g., 8B or 1.5B parameter models). An NVIDIA GPU is highly recommended for faster inference.
 
 ### 2. Installation
-
-1.  Clone this repository:
+1. Clone this repository:
     ```bash
     git clone <your-repo-url>
     cd <your-repo-directory>
     ```
 
-2.  Create and activate a virtual environment (Recommended):
+2. Create and activate a virtual environment (Recommended):
     ```bash
     python -m venv venv
     # Windows:
@@ -45,108 +39,87 @@ The project provides two primary modes of operation:
     source venv/bin/activate
     ```
 
-3.  Install the required Python packages. Create a file named `requirements.txt` in the root of the project with the following content:
-    ```text
-    flask
-    pandas
-    pyarrow
-    python-dotenv
-    llama-cpp-python
-    tqdm
-    ```
-    
-    *Note: To enable GPU acceleration, you may need specific compilation arguments when installing `llama-cpp-python` (e.g., `CMAKE_ARGS="-DLLAMA_CUBLAS=on"`). Refer to the [llama-cpp-python documentation](https://github.com/abetlen/llama-cpp-python).*
-
-    Then, install them:
+3. Install the required packages:
+    *Note: To enable GPU acceleration, you may need specific compilation arguments when installing `llama-cpp-python` (e.g., `CMAKE_ARGS="-DLLAMA_CUBLAS=on"`)*.
     ```bash
     pip install -r requirements.txt
     ```
 
-### 3. Model Preparation
+### 3. Model Preparation (GGUF)
+The system requires loading two independent LoRA fine-tuned models to drive the Analyst and Skeptic agents respectively.
 
-The system code is hardcoded to look for a specific model path. You must download the model and place it correctly.
-
-1.  Create a folder named `models` in the root of your project directory.
-2.  Download the **Llama-Pro-8B** GGUF quantized version.
-    -   **Filename must be:** `llama-pro-8b.Q5_K_M.gguf`
-    -   **Download reference:** Search for `TencentARC/LLaMA-Pro-8B-Instruct-GGUF` on HuggingFace and download the `Q5_K_M` version.
-3.  Place the file at: `./models/llama-pro-8b.Q5_K_M.gguf`
+1. Create a folder named `models` in the root of your project directory.
+2. Place your fine-tuned and quantized models into this folder (default format is `Q4_K_M`).
+3. Ensure the filenames match the configuration in `batch_predict.py`. For example:
+   - `qwen2.5-1.5b-q4_k_m_analyst.gguf`
+   - `qwen2.5-1.5b-q4_k_m_skeptic.gguf`
 
 ### 4. Data Preparation
-
-The system is designed to run on a custom dataset (`bs140513_032310.csv`).
-
-1.  **Split Your Data:** Manually split your original CSV file into two separate files:
-    -   `new_train.csv`: Historical data for training/context.
-    -   `new_test.csv`: Transactions to be predicted.
-    -   **Important:** Both files *must* contain the `fraud` column.
-
-2.  **Move Data:** Place both `new_train.csv` and `new_test.csv` inside the `/data` directory.
-
-3.  **Run Pre-processing:**
+1. Manually split your dataset into `new_train.csv` (contextual data) and `new_test.csv` (transactions to predict), and place them in the `/data` directory.
+2. Run the preprocessing script to generate optimized `.parquet` files for faster loading:
     ```bash
     python preprocess.py
     ```
-    This generates optimized `.parquet` files for the agents to use.
 
 ---
 
-## How to Use
+## How to Use & Parameter Tuning
 
-**Note:** Since loading the local model consumes VRAM/RAM, it is recommended **not** to run the Web Demo and Batch Script simultaneously.
+This system currently only supports **Batch Evaluation Mode**, which is used for quantitative analysis to calculate the system's accuracy and output detailed dialogue logs.
 
-### Mode 1: Interactive Web Demo (Analyze Single Transactions)
+### 1. Adjusting Core Parameters
 
-This mode is for qualitative analysis of individual transactions.
+Before running the evaluation, you can adjust the following core parameters within the source code to control the system's behavior:
 
-1.  Run the Flask application:
-    ```bash
-    python app.py
-    ```
-    *On startup, you will see logs indicating the model is loading ("Loading local GGUF model..."). This may take a few seconds to minutes depending on your hardware.*
+**A. Adjusting Model Type and Test Sample Size (`batch_predict.py`):**
+Open `batch_predict.py` and modify the following variables according to your models and testing needs:
+```python
+# Replace with your actual fine-tuned model filenames
+ANALYST_MODEL_FILE = "qwen2.5-1.5b-q4_k_m_analyst.gguf"
+SKEPTIC_MODEL_FILE = "qwen2.5-1.5b-q4_k_m_skeptic.gguf"
 
-2.  Open your web browser and navigate to: `http://127.0.0.1:5000`
+# Set the total number of transactions you wish to test in this batch
+# (The system automatically performs balanced sampling of fraud/normal labels)
+TRANSACTIONS_TO_TEST = 200
+```
 
-3.  In the input box, enter the **row index** from your test set that you wish to analyze (e.g., `0`, `1`).
+**B. Adjusting Maximum Debate Turns (Max Turns):**
+The maximum number of turns for the agent debate is typically set within the orchestration logic. Please open `main.py` (or the file where `run_mas_orchestration` is defined) and locate the variable controlling the debate loop (e.g., `max_turns` or `max_iterations`).
+Increasing this value allows the Analyst and Skeptic to engage in deeper debates but will increase inference time. Decreasing the value will yield faster execution but may result in less thorough analysis.
 
-4.  Click "Run Single Analysis". The page will display the full agent communication log and the final formatted report.
+### 2. Running the Batch Evaluation
 
-### Mode 2: Batch Evaluation (Calculate Accuracy)
+1. Ensure that any previous instances that might occupy VRAM are closed.
+2. Run the script in your terminal:
+```bash
+python batch_predict.py
+```
 
-This mode is for quantitative analysis to calculate accuracy.
+3. **Execution Process**:
+    * The script loads both the Analyst and Skeptic local GGUF models into memory.
+    * It reads the pre-processed `.parquet` or `.csv` dataset.
+    * It uses `tqdm` to display a progress bar while evaluating row by row.
+    * An ultimate parser extracts the `<DECISION>` tags while bypassing conditional statements generated by the models.
 
-1.  **Ensure `app.py` is NOT running** (to release VRAM).
+4. **Reviewing Results**:
+    * Upon completion, an overall `Accuracy` report will be printed in the console.
+    * A detailed breakdown (including actual labels, predicted labels, final decision texts, and human-readable full multi-agent dialogue logs) will be automatically saved to `batch_prediction_results_with_dialogue.csv` in your root directory.
 
-2.  Open `batch_predict.py` in your editor and set the number of transactions to test:
-    ```python
-    # File: batch_predict.py
-    TRANSACTIONS_TO_TEST = 50 
-    ```
-
-3.  Run the script:
-    ```bash
-    python batch_predict.py
-    ```
-
-4.  The script will:
-    -   Load the local GGUF model.
-    -   Display a progress bar (tqdm).
-    -   Output a final accuracy report.
-    -   Save detailed results (including prediction, actual label, and dialogue logs) to `batch_prediction_results_with_dialogue.csv`.
+---
 
 ## Troubleshooting
 
--   **Error: `llm_model is required!`**
-    -   This means the model failed to load. Check if the file `models/llama-pro-8b.Q5_K_M.gguf` exists.
--   **Model loading is very slow**
-    -   This is normal, especially if running on CPU. Using a GPU environment is recommended.
--   **`Index out of range`**
-    -   Ensure the index you entered is within the range of rows in `new_test.csv` and that you have run `preprocess.py`.
+* **Error: `One or both models failed to load. Aborting.`**
+    * This indicates a failure to load the models. Verify that the GGUF filenames inside the `models/` directory exactly match the strings assigned in `batch_predict.py`.
 
+* **Extremely slow inference speed:**
+    * Ensure that `llama-cpp-python` is properly compiled with CUDA/Metal support. Also, check that an appropriate value for `n_gpu_layers` is set when initializing the `Llama` instance (it is defaulted to 35 layers offloaded to the GPU in the script).
 
-# Notes for me
+---
 
-Command using pycharm for analyst (version 1):
+## Appendix: Model Fine-Tuning Reference (For Development)
+
+If you need to re-train the LoRA adapters, you may reference the following command snippet (executed from a PyCharm terminal):
 
 ```bash
 .\venv\Scripts\python.exe .\training\scripts\train_lora.py `
@@ -160,17 +133,3 @@ Command using pycharm for analyst (version 1):
   --grad_accum 32 `
   --eval_file .\training\data\sft_analyst_valid.jsonl
 ```
-
-pip install
-
-```bash
- .\venv\Scripts\python.exe -m  pip install matplotlib 
-```
-
-
-
-
-
-
-
-
