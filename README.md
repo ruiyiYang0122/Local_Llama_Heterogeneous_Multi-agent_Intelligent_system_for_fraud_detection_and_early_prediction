@@ -54,12 +54,26 @@ The system requires loading two independent LoRA fine-tuned models to drive the 
    - `qwen2.5-1.5b-q4_k_m_analyst.gguf`
    - `qwen2.5-1.5b-q4_k_m_skeptic.gguf`
 
-### 4. Data Preparation
-1. Manually split your dataset into `new_train.csv` (contextual data) and `new_test.csv` (transactions to predict), and place them in the `/data` directory.
-2. Run the preprocessing script to generate optimized `.parquet` files for faster loading:
-    ```bash
-    python preprocess.py
-    ```
+### 4. Data Preparation and Processing Pipeline
+
+The system is specifically designed for a custom dataset (based on `bs140513_032310.csv`) and requires the following strict processing steps before it can be used by the agents:
+
+**Step 1: Obtain and Manually Split the Data**
+1. Obtain the original `bs140513_032310.csv` dataset file.
+2. Manually split the CSV file into two separate files:
+   - `new_train.csv`: Historical data used as training/context, from which the `FeatureAgent` extracts customer behavioral features.
+   - `new_test.csv`: Contains the test transactions for the system to predict and evaluate.
+   - **Important:** Both files **must** retain the original `fraud` label column to allow comparison against ground truth during batch evaluation.
+
+**Step 2: Place the Files**
+Place the split `new_train.csv` and `new_test.csv` files into the `/data` folder under the project root directory.
+
+**Step 3: Run the Preprocessing Script (`preprocess.py`)**
+Open your terminal and run the following command:
+```bash
+python preprocess.py
+```
+**How it works:** This script reads the CSV files from the `/data` directory, performs data cleaning and format conversion, and generates highly optimized `.parquet` format files (e.g., `train_sample.parquet` and `test_sample.parquet`). The batch prediction script (`batch_predict.py`) will prioritize loading these `.parquet` files, which significantly reduces I/O latency and accelerates the system's speed when extracting transaction evidence packages.
 
 ---
 
@@ -139,4 +153,5 @@ If you need to re-train the LoRA adapters, you may reference the following comma
   --grad_accum 32 `
   --eval_file .\training\data\sft_analyst_valid.jsonl
 ```
+
 
