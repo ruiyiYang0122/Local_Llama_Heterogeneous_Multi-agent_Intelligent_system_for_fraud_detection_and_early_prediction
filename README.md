@@ -130,7 +130,7 @@ python batch_predict.py
 ### 3. About `batch_predict.py` vs `batch_predict2.0.py`
 
 - **`batch_predict.py`:** The standard evaluation script with **no interrupt protection**. If the process is terminated mid-run, all progress will be lost and the evaluation must be restarted from scratch.
-- **`batch_predict2.0.py`:** Originally developed for large-scale testing (e.g., 2,000+ transactions), this version introduces **interrupt protection**. It saves processed results in real-time, so if the program is interrupted, a subsequent run will automatically scan the existing output, skip already-processed transactions, and resume from where it left off.
+- **`batch_predict2.0.py`:** Originally developed for large-scale testing (2,000 transactions), this version introduces **interrupt protection**. It saves processed results in real-time, so if the program is interrupted, a subsequent run will automatically scan the existing output, skip already-processed transactions, and resume from where it left off.
 
 ---
 
@@ -161,6 +161,7 @@ If you need to re-train the LoRA adapters, you may reference the following comma
   --grad_accum 32 `
   --eval_file .\training\data\sft_analyst_valid.jsonl
 ```
+
 
 
 
