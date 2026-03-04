@@ -1,7 +1,3 @@
-
-Folder highlights
-Training scripts detail QLoRA fine-tuning for fraud detection, including custom evaluation callbacks and dataset building logic.
-
 # training/scripts/train_lora.py
 import os
 import argparse
@@ -77,30 +73,28 @@ def plot_training_history(log_history, output_dir):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base_model", type=str, default="meta-llama/Meta-Llama-3-8B-Instruct") # 确认你的模型路径
+    parser.add_argument("--base_model", type=str, default="Qwen/Qwen2.5-1.5B-Instruct") # 确认你的模型路径
     # parser.add_argument("--base_model", type=str, default="meta-llama/Meta-Llama-3-70B-Instruct")
-    # --- 修改点 1: 设置默认路径，去掉 required=True ---
-    parser.add_argument("--train_file", type=str, default="training/data/sft_analyst_train.jsonl")
-    parser.add_argument("--eval_file", type=str, default="training/data/sft_analyst_valid.jsonl")
-    parser.add_argument("--output_dir", type=str, default="training/output/analyst_lora")
+    parser.add_argument("--train_file", type=str, default="training/data/sft_skeptic_train.jsonl")
+    parser.add_argument("--eval_file", type=str, default="training/data/sft_skeptic_valid.jsonl")
+    parser.add_argument("--output_dir", type=str, default="training/output/skeptic_lora")
 
     parser.add_argument("--max_seq_len", type=int, default=512)
     
-    # --- 修改点 2: 调整训练超参 ---
-    parser.add_argument("--epochs", type=float, default=1.0)  # 只跑 1 轮
-    parser.add_argument("--lr", type=float, default=1e-4)     # 建议降低一点学习率
+    # --- Adjust the training hyperparameter ---
+    parser.add_argument("--epochs", type=float, default=1.0)  # 1 trun
+    parser.add_argument("--lr", type=float, default=1e-4) 
     parser.add_argument("--batch_size", type=int, default=1)
-    parser.add_argument("--grad_accum", type=int, default=8)  # 保持梯度累积
+    parser.add_argument("--grad_accum", type=int, default=8)
 
-    parser.add_argument("--use_4bit", action="store_true", default=True) # 默认开启 4bit
+    parser.add_argument("--use_4bit", action="store_true", default=True) # 4bit
     parser.add_argument("--lora_r", type=int, default=8)
     parser.add_argument("--lora_alpha", type=int, default=16)
     parser.add_argument("--lora_dropout", type=float, default=0.05)
 
-    # --- 修改点 3: 调整日志和保存频率 ---
-    parser.add_argument("--logging_steps", type=int, default=50) # 每 50 步打印一次
-    parser.add_argument("--save_steps", type=int, default=200)   # 每 200 步保存一次
-    parser.add_argument("--eval_steps", type=int, default=200)   # 新增：每 200 步评估一次
+    parser.add_argument("--logging_steps", type=int, default=50) # Print every 50 steps
+    parser.add_argument("--save_steps", type=int, default=200)   # Save once every 200 steps
+    parser.add_argument("--eval_steps", type=int, default=200)   # Evaluate every 200 steps
 
     args = parser.parse_args()
 
@@ -115,7 +109,6 @@ def main():
     else:
         ds_eval = None
     
-    # !!! 关键：确保这里没有任何 .select() 或采样代码，保证全量训练 !!!
     print(f"Dataset Size -> Train: {len(ds)}, Eval: {len(ds_eval) if ds_eval else 0}")
 
     # ---- Tokenizer ----
@@ -210,7 +203,7 @@ def main():
         
         logging_steps=args.logging_steps,
         save_steps=args.save_steps,
-        save_total_limit=2,
+        # save_total_limit=2,
         
         fp16=torch.cuda.is_available(),
         
@@ -218,7 +211,7 @@ def main():
         warmup_ratio=0.03,
         dataloader_pin_memory=True,
 
-        # 使用 eval_steps 控制评估频率
+        # Use eval_steps to control the evaluation frequency
         eval_strategy="steps" if ds_tok_eval else "no",
         eval_steps=args.eval_steps if ds_tok_eval else None,
         per_device_eval_batch_size=args.batch_size,
