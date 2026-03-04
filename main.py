@@ -1,7 +1,3 @@
-
-Folder highlights
-Code supports a Local Llama fraud detection system using Analyst/Skeptic LLMs and tool agents, with prediction results available in CSV format.
-
 # File: main.py
 from flask import current_app
 import os
@@ -32,14 +28,14 @@ def run_mas_orchestration(target_index, analyst_model=None, skeptic_model=None):
         app = current_app._get_current_object()
         logger = app.logger
     except RuntimeError:
-        # Not in Flask context (e.g., batch_predict.py)
+        # Not in Flask context
         import logging
         logger = logging.getLogger(__name__)
         if not logger.handlers:
             logging.basicConfig(level=logging.INFO)
 
     # === 2. Validate Input ===
-    # 检查两个模型是否都已加载
+    # Check whether both models have been loaded
     if analyst_model is None or skeptic_model is None:
         error_msg = "ERROR: Both analyst_model and skeptic_model are required!"
         logger.error(error_msg)
@@ -57,16 +53,16 @@ def run_mas_orchestration(target_index, analyst_model=None, skeptic_model=None):
         recorder.log("SYS", "System", "Info", "MAS Orchestration Booting Up with Heterogeneous Models...")
 
         # === 3. Initialize Agents ===
-        # FeatureAgent 不需要模型
+        # FeatureAgent No model needed
         feature_agent = FeatureAgent(recorder)
         
-        # CoordinatorAgent (Analyst) 使用 analyst_model
+        # CoordinatorAgent (Analyst) uses analyst_model
         coordinator_agent = CoordinatorAgent(recorder, analyst_model)
         
-        # ReviewerAgent (Skeptic) 使用 skeptic_model [关键修改]
+        # ReviewerAgent (Skeptic) uses skeptic_model
         reviewer_agent = ReviewerAgent(recorder, skeptic_model)
         
-        # ReportAgent 通常由 Analyst 兼任或使用主模型，所以使用 analyst_model
+        # ReportAgent the Analyst takes on the role or uses the main model, so the analyst_model is employed
         report_agent = ReportAgent(recorder, analyst_model)
 
         recorder.log("SYS", "System", "Info", "Initializing agents (FA, CA[Analyst], ReA[Skeptic], RA)...")
@@ -109,25 +105,25 @@ def run_mas_orchestration(target_index, analyst_model=None, skeptic_model=None):
         recorder.log("CA", "CoordinatorAgent", "Info", "Forming initial hypothesis...")
         hypothesis = coordinator_agent.form_initial_hypothesis(evidence_package)
 
-        # [NEW] 显式记录初始假设 (防止 CoordinatorAgent 内部没有记录)
+        # Explicitly record the initial assumptions (to prevent the CoordinatorAgent from having no records internally)
         recorder.log("CA", "CoordinatorAgent", "Hypothesis", f"Initial Hypothesis: {hypothesis}")
 
         while current_round <= MAX_DEBATE_ROUNDS and not is_consensus_reached:
             recorder.log("SYS", "System", "Round", f"--- Starting Debate Round {current_round} ---")
 
-            # --- Reviewer 提出质疑 ---
+            # --- Reviewer bring doubts ---
             critique = reviewer_agent.critique_hypothesis(evidence_package, hypothesis, current_round)
 
-            # [NEW] 关键修改：将质疑内容写入日志
+            # Write the questioning content into the log
             recorder.log("ReA", "ReviewerAgent", "Critique", f"Round {current_round} Critique: {critique}")
 
-            # --- Coordinator 修正决定 ---
+            # --- Coordinator fix desicion ---
             new_decision = coordinator_agent.synthesize_decision(hypothesis, critique, current_round)
 
-            # [NEW] 关键修改：将修正后的决定写入日志
+            # Write the corrected decision to the log
             recorder.log("CA", "CoordinatorAgent", "Decision", f"Round {current_round} Decision: {new_decision}")
 
-            # 检测共识
+            # Detection consensus
             if "CONSENSUS_REACHED" in new_decision or new_decision.strip() == hypothesis.strip():
                 is_consensus_reached = True
                 final_decision = new_decision.replace("CONSENSUS_REACHED", "").strip()
@@ -145,7 +141,7 @@ def run_mas_orchestration(target_index, analyst_model=None, skeptic_model=None):
                      "Received final decision. Generating executive report...")
         report_markdown = report_agent.generate_report(final_decision, evidence_package)
 
-        # [NEW] 关键修改：将最终报告全文写入日志
+        # Write the full text of the final report to the log
         recorder.log("RA", "ReportAgent", "FinalReport", f"Generated Report:\n{report_markdown}")
 
         # === 12. Validate Output ===
@@ -175,3 +171,4 @@ def run_mas_orchestration(target_index, analyst_model=None, skeptic_model=None):
             "final_report": "",
             "dialogue_log": recorder.dialogue
         }
+
