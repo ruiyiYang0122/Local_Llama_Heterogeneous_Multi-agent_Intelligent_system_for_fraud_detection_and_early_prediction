@@ -90,65 +90,64 @@ class CoordinatorAgent(LLMAgent):
         """
         self.log("Forming initial hypothesis...")
         
-        # 1. 保留原有的数据准备，用于在Prompt底部展示完整证据
+        # Retain the original data preparation for presenting complete evidence at the bottom of the Prompt
         raw_str, context_str = self._prepare_evidence(evidence_package)
 
-        # 2. === 新增：Python 侧的数学计算与逻辑判断 (喂饭逻辑) ===
-        # 尝试从 evidence_package 中直接提取数值 (需确保 key 名称与您 FeatureAgent 生成的一致)
-        # 如果您的 evidence_package 结构不同，请调整这里的 .get() 路径
-        tx_data = evidence_package.get('transaction_data', {})
-        history = evidence_package.get('history_features', {})
+        # 2. === Mathematical calculation and logical judgment ===
+        # Try to extract the values directly from evidence_package
+        tx_data = evidence_package.get('target_transaction', {}) 
+        history = evidence_package.get('contextual_evidence', {})   
         
-        # 安全获取数值，默认为 0 或 1 防止报错
+        # Safely obtain the value, with the default being 0 or 1 to prevent errors
         try:
             amount = float(tx_data.get('amount', 0))
-            user_avg = float(history.get('user_avg_amount', 1)) # 避免除以0
+            user_avg = float(history.get('avg_transaction_amt_for_customer', 1))
             if user_avg <= 0: user_avg = 1.0
             
-            past_fraud = int(history.get('past_fraud_count', 0))
-            fraud_rate = float(history.get('fraud_rate_for_customer', 0))
+            past_fraud = int(history.get('past_fraud_count_for_customer', 0))
+            fraud_rate = float(history.get('fraud_rate_at_merchant', 0))
         except (ValueError, TypeError):
-            # 如果转换失败，使用默认值
+            # If the conversion fails, use the default value
             amount, user_avg, past_fraud, fraud_rate = 0, 1, 0, 0
 
-        # --- A. 历史记录分析 (History Analysis) ---
+        # --- A.History Analysis ---
         history_flags = []
-        risk_score_boost = 0 # 用于最后提示模型信心
+        risk_score_boost = 0 # Used to finally prompt the model's confidence
         
         if past_fraud > 0:
-            history_flags.append(f"🚨 CRITICAL RED FLAG: User has {past_fraud} CONFIRMED past fraud incidents!")
+            history_flags.append(f"CRITICAL RED FLAG: User has {past_fraud} CONFIRMED past fraud incidents!")
             history_flags.append("-> Implication: This user is a known fraudster. Risk is inherently HIGH.")
             risk_score_boost += 5
         elif fraud_rate > 0.5:
-             history_flags.append(f"⚠️ WARING: Customer fraud rate is high ({fraud_rate:.2%}).")
+             history_flags.append(f"WARING: Customer fraud rate is high ({fraud_rate:.2%}).")
              risk_score_boost += 3
         else:
-            history_flags.append("✅ History Clean: No past fraud found.")
+            history_flags.append("History Clean: No past fraud found.")
 
-        # --- B. 金额分析 (Amount Analysis) ---
+        # --- B. Amount Analysis ---
         amount_flags = []
         ratio = amount / user_avg
         
         if ratio > 3.0:
-            amount_flags.append(f"⚠️ AMOUNT SPIKE: Transaction is {ratio:.1f}x larger than user average ({amount} vs {user_avg}).")
+            amount_flags.append(f"AMOUNT SPIKE: Transaction is {ratio:.1f}x larger than user average ({amount} vs {user_avg}).")
             amount_flags.append("-> Implication: Possible Stolen Card (cashing out).")
             risk_score_boost += 2
         elif ratio < 0.1:
-            amount_flags.append(f"⚠️ ABNORMALLY SMALL: Transaction is only {ratio:.2f}x of average.")
+            amount_flags.append(f"ABNORMALLY SMALL: Transaction is only {ratio:.2f}x of average.")
             amount_flags.append("-> Implication: Possible Card Testing (checking if card works).")
-            # 注意：金额小不代表安全，如果是惯犯，依然是高风险
+            # A small amount does not guarantee safety. If the offender is a repeat offender, it still poses a high risk
             if past_fraud > 0:
                 amount_flags.append("-> CONTEXT: Since user has past fraud, this small amount is highly suspicious (Testing).")
         else:
-            amount_flags.append(f"✅ Amount Normal: Consistent with user history ({ratio:.1f}x).")
+            amount_flags.append(f"Amount Normal: Consistent with user history ({ratio:.1f}x).")
 
-        # 将分析结果拼接成字符串
+        # Concatenate the analysis results into strings
         pre_calc_section = "\n".join(history_flags + [""] + amount_flags)
 
-        # 3. === 构建 Prompt ===
+        # 3. === Prompt ===
         
-        # System Prompt: 赋予专家身份，并强制要求遵循预计算的逻辑
-        # System Prompt: 赋予专家身份，并强制要求遵循预计算的逻辑 + 强制XML输出
+        # System Prompt: Grant expert status and mandate compliance with the logic of pre-computation
+        # enforce XML output
         system_prompt = (
             "You are a Senior Fraud Analyst. \n"
             "CRITICAL RULES:\n"
@@ -163,11 +162,11 @@ class CoordinatorAgent(LLMAgent):
             "   If Legitimate: <DECISION>LEGITIMATE</DECISION>"
         )
 
-        # User Prompt: 清晰展示 预计算结果 vs 原始数据
+        # User Prompt: display the pre-calculated results versus the original data
         user_prompt = (
             f"Please analyze this transaction.\n\n"
             
-            f"=== 📊 SYSTEM PRE-CALCULATED ANALYSIS (READ THIS FIRST) ===\n"
+            f"=== SYSTEM PRE-CALCULATED ANALYSIS (READ THIS FIRST) ===\n"
             f"{pre_calc_section}\n"
             f"===========================================================\n\n"
             
@@ -181,8 +180,7 @@ class CoordinatorAgent(LLMAgent):
             "Response:"
         )
 
-        # 4. 调用 LLM
-        # 使用您原有的 query_llm 方法，保持兼容性
+        # 4. call LLM
         summary = self.query_llm(system_prompt, user_prompt)
         
         self.log(f"Generated Hypothesis: {summary[:100]}...")
