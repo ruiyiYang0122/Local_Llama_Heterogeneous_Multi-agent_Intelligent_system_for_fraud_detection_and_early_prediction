@@ -38,14 +38,15 @@ def preprocess_logits_for_metrics(logits, labels):
         logits = logits[0]
     return torch.argmax(logits, dim=-1)
 '''
-# ==================== Save File When not completing the whole process ====================
+# ==================== Save Model on Interrupt (incomplete training) ====================
 
 class SaveOnInterruptCallback(TrainerCallback):
-    """当收到 Ctrl+C 时，在当前 step 结束时保存模型"""
+    """Save the model at the end of the current step when Ctrl+C is received."""
 
     def on_step_end(self, args, state, control, **kwargs):
-        # 这个 callback 本身不做事情，只是占位让 trainer 知道要监听信号
+        # This callback is a placeholder to let the trainer know to listen for signals
         pass
+
 #------------------Callback for calculating accuracy after several steps------------
 class GenEvalCallback(TrainerCallback):
     def __init__(self, tokenizer, eval_dataset, every_steps=50, num_samples=50, threshold=0.5, output_dir=None):
@@ -55,14 +56,14 @@ class GenEvalCallback(TrainerCallback):
         self.num_samples = num_samples
         self.threshold = threshold
         self.output_dir = output_dir
-        self.trainer = None  # <-- 新增
+        self.trainer = None  # will be bound later
 
     def set_trainer(self, trainer):
         self.trainer = trainer
 
     def on_step_end(self, args, state, control, **kwargs):
         if self.trainer is None:
-            return control  # 还没绑定就跳过
+            return control  # skip if trainer not yet bound
 
         if state.global_step > 0 and state.global_step % self.every_steps == 0:
             metrics = evaluate_generation_accuracy(
@@ -76,11 +77,11 @@ class GenEvalCallback(TrainerCallback):
                 global_step=state.global_step,
             )
 
-            # ===== write metrics into trainer.state.log_history =====
+            # ===== Write metrics into trainer.state.log_history =====
             self.trainer.state.log_history.append({
                 "step": state.global_step,
-                "gen_accuracy": metrics["gen_accuracy"],   # 用作 accuracy 曲线
-                "gen_auc": metrics["auc"],                  # 新增：AUC 曲线
+                "gen_accuracy": metrics["gen_accuracy"],   # used for accuracy curve
+                "gen_auc": metrics["auc"],                  # AUC curve
                 "gen_parse_rate": metrics["parse_rate"],
                 "gen_avg_confidence": metrics["avg_confidence"],
             })
@@ -101,17 +102,17 @@ class GenEvalCallback(TrainerCallback):
 
 def handle_sigint(trainer):
     def signal_handler(sig, frame):
-        print("\n⚠️  收到 Ctrl+C，正在保存当前模型... 请稍候，不要再次 Ctrl+C")
+        print("\nCtrl+C received. Saving current model... Please wait, do not press Ctrl+C again.")
         trainer.save_model()
         trainer.save_state()
-        print("模型已保存到输出目录")
+        print("Model saved to the output directory.")
         sys.exit(0)
 
     signal.signal(signal.SIGINT, signal_handler)
 
 
 #--------------New-----------------
-# ========== Risk-level -> score (方案二) ==========
+# ========== Risk-level -> score (Approach 2) ==========
 RISK_JSON_RE = re.compile(r'"risk_level"\s*:\s*"([^"]+)"', re.IGNORECASE)
 RISK_TEXT_RE = re.compile(r'risk[_\s-]*level\s*[:=]\s*(high|medium|low)', re.IGNORECASE)
 
@@ -138,7 +139,7 @@ def parse_confidence(text: str):
     return None
 
 def parse_risk_level(text: str):
-    """从生成文本里提取 risk_level: High/Medium/Low"""
+    """Extract risk_level (High/Medium/Low) from generated text."""
     if not text:
         return None
 
@@ -150,7 +151,7 @@ def parse_risk_level(text: str):
     if m2:
         return m2.group(1).strip().lower()
 
-    # fallback（粗暴）
+    # fallback (brute-force keyword search)
     t = text.lower()
     if "risk_level" in t or "risk level" in t:
         if "high" in t:
@@ -191,7 +192,7 @@ def risk_level_to_score(risk_level: str, confidence: int | None = None):
     return None
 
 def score_to_pred(score: float, threshold: float = 0.5):
-    """score>=threshold -> fraud=1 else 0"""
+    """score >= threshold -> fraud=1, else 0"""
     return 1 if score >= threshold else 0
 #---------------------------------
 
@@ -209,15 +210,15 @@ def evaluate_generation_accuracy(
     global_step=None,
 ):
     """
-    generate-based eval:
-    - 从生成文本解析 risk_level -> risk_score
-    - 用 risk_score + threshold 得到 pred
-    - 计算 accuracy / AUC / ROC
-    - 打印 fraud 原始占比（eval_dataset 中 fraud=1 的比例）
+    Generation-based evaluation:
+    - Parse risk_level from generated text -> risk_score
+    - Use risk_score + threshold to obtain prediction
+    - Compute accuracy / AUC / ROC
+    - Print raw fraud ratio (proportion of fraud=1 in eval_dataset)
     """
     model.eval()
 
-    # fraud 原始占比（基于 eval_dataset 有 fraud 字段的样本）
+    # Raw fraud ratio (based on samples in eval_dataset that have a 'fraud' field)
     fraud_vals = []
     for i in range(len(eval_dataset)):
         ex = eval_dataset[i]
@@ -226,7 +227,7 @@ def evaluate_generation_accuracy(
     fraud_rate = float(np.mean(fraud_vals)) if len(fraud_vals) else 0.0
 
     '''
-    # 抽样
+    # Random sampling
     n = len(eval_dataset)
     idxs = list(range(n))
     random.shuffle(idxs)
@@ -252,17 +253,17 @@ def evaluate_generation_accuracy(
     # Choose how many positives/negatives to sample
     # Rule: try to take at least a few positives, but never exceed available counts
     # You can tune min_pos if your fraud rate is extremely low.
-    min_pos = 5  # <-- 5~20 之间，fraud很稀有就设小点，比如 5 或 10
+    min_pos = 5  # <-- Use 5~20; set lower (e.g. 5 or 10) if fraud is very rare
     
     target_total = min(num_samples, len(pos_idxs) + len(neg_idxs))
     if target_total <= 0:
         idxs = []
     else:
         # Aim to include some positives; fill the rest with negatives
-        k_pos = min(len(pos_idxs), max(min_pos, int(target_total * 0.2)))  # 至少 min_pos，或 20%
+        k_pos = min(len(pos_idxs), max(min_pos, int(target_total * 0.2)))  # at least min_pos, or 20%
         k_neg = min(len(neg_idxs), target_total - k_pos)
     
-        # If negatives not enough,补正例；反之亦然
+        # If not enough negatives, fill with more positives; and vice versa
         if k_neg < target_total - k_pos:
             k_pos = min(len(pos_idxs), target_total - k_neg)
         if k_pos < target_total - k_neg:
@@ -289,7 +290,7 @@ def evaluate_generation_accuracy(
             continue
 
         #prompt = tokenizer.decode(ex["input_ids"], skip_special_tokens=True)
-        # 只取 prompt（不带答案），避免复读导致 parse_rate 下降
+        # Only take the prompt (without the answer) to avoid parroting, which lowers parse_rate
         pl = int(ex.get("prompt_len", 0))
         prompt_ids = ex["input_ids"][:pl] if pl > 0 else ex["input_ids"]
         prompt = tokenizer.decode(prompt_ids, skip_special_tokens=True)
@@ -342,11 +343,11 @@ def evaluate_generation_accuracy(
         if pred == gt:
             correct += 1
 
-    # 统计
+    # Compute statistics
     acc = correct / parsed if parsed > 0 else 0.0
     parse_rate = parsed / total if total > 0 else 0.0
 
-    # AUC + ROC（优先用 sklearn，没有就手写）
+    # AUC + ROC (prefer sklearn; fall back to manual implementation)
     auc = None
     fpr = None
     tpr = None
@@ -357,7 +358,7 @@ def evaluate_generation_accuracy(
             auc = float(roc_auc_score(y_true, y_score))
             fpr, tpr, _ = roc_curve(y_true, y_score)
         except Exception:
-            # 手写 ROC/AUC（简单可靠）
+            # Manual ROC/AUC computation (simple and reliable)
             pairs = sorted(zip(y_score, y_true), key=lambda x: -x[0])
             P = sum(y_true)
             N = len(y_true) - P
@@ -376,7 +377,7 @@ def evaluate_generation_accuracy(
                 tpr = np.array(tpr_list)
                 auc = float(np.trapz(tpr, fpr))
 
-    # 画 ROC
+    # Plot ROC curve
     if plot_roc and output_dir and (fpr is not None) and (tpr is not None) and (auc is not None):
         import matplotlib.pyplot as plt
         plt.figure()
@@ -408,11 +409,11 @@ def evaluate_generation_accuracy(
 #--------------New-----------------
 
 
-# ─── 新增：计算 token-level accuracy ────────────────────────────────
+# ─── Compute token-level accuracy ────────────────────────────────
 def compute_metrics(eval_pred):
     pred_ids, labels = eval_pred   # pred_ids: (bs, seq), labels: (bs, seq)
 
-    # transformers 可能给 numpy，也可能给 torch，做兼容
+    # transformers may return numpy or torch; handle both
     if not torch.is_tensor(pred_ids):
         pred_ids = torch.tensor(pred_ids)
     if not torch.is_tensor(labels):
@@ -461,7 +462,7 @@ def plot_training_history(log_history, output_dir):
             eval_loss_steps.append(step)
             eval_losses.append(log["eval_loss"])
 
-        # GenEval: we store under "eval_accuracy" / "eval_auc" / "eval_parse_rate"
+        # GenEval: stored under "gen_accuracy" / "gen_auc" / "gen_parse_rate"
         if "gen_accuracy" in log and log["gen_accuracy"] is not None:
             acc_steps.append(step)
             gen_accs.append(float(log["gen_accuracy"]))
@@ -551,11 +552,11 @@ def main():
     parser.add_argument("--save_steps", type=int, default=50)
     parser.add_argument("--eval_file", type=str, default="/kaggle/input/analyst-dataset1/sft_analyst_valid.jsonl")
     
-    # 关键修复：兼容 Jupyter/Kaggle notebook
+    # Fix for compatibility with Jupyter/Kaggle notebooks
     args = parser.parse_args(args=[])
     
-    # 打印参数确认
-    print("训练参数：")
+    # Print arguments for confirmation
+    print("Training arguments:")
     print(args)
     
     os.makedirs(args.output_dir, exist_ok=True)
@@ -583,7 +584,7 @@ def main():
     
     # ---- Tokenize & build labels (mask pad tokens with -100) ----
     def tokenize_fn(ex):
-        # 明确的分隔符
+        # Explicit separator between prompt and answer
         prompt = f"{ex['input'].strip()}\n\n### Answer\n"
         full_text = prompt + ex['output'].strip() + tokenizer.eos_token
         
@@ -591,16 +592,16 @@ def main():
             full_text,
             truncation=True,
             max_length=args.max_seq_len,
-            padding=False, # 关掉这里的 Padding，移到 DataCollator 做动态 Padding
+            padding=False, # Disable padding here; let DataCollator handle dynamic padding
             add_special_tokens=True
         )
         
         input_ids = tokenized["input_ids"]
         labels = input_ids.copy()
 
-        # --- 核心优化：Mask 掉 Prompt 部分 ---
-        # 找到 prompt 的 token 长度，将其对应的 label 设为 -100
-        # 注意：这里需要重新 tokenize prompt 来获取长度（或者用简单的查找逻辑）
+        # --- Core optimization: Mask out the prompt portion ---
+        # Find the token length of the prompt and set the corresponding labels to -100
+        # Note: We re-tokenize the prompt to get its length (or use simple lookup logic)
         tokenized_prompt = tokenizer(
             prompt, 
             truncation=True, 
@@ -609,12 +610,12 @@ def main():
         )
         prompt_len = len(tokenized_prompt["input_ids"])
 
-        # 因为 add_special_tokens=True 会加 BOS，所以 prompt_len 可能包含 BOS
-        # 简单的掩码逻辑：
+        # Since add_special_tokens=True adds a BOS token, prompt_len may include BOS.
+        # Simple masking logic:
         if prompt_len < len(labels):
             labels[:prompt_len] = [-100] * prompt_len
         else:
-            # 如果截断导致 prompt 都没放完，这数据就废了（通常不会）
+            # If truncation means even the prompt didn't fit, this sample is unusable (rare)
             labels = [-100] * len(labels)
         '''
         return {
@@ -690,7 +691,7 @@ def main():
                 "Please upgrade peft: pip install -U peft"
             )
 
-        # important for QLoRA stability + memory
+        # Important for QLoRA stability + memory savings
         model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
 
     else:
@@ -749,7 +750,7 @@ def main():
         # helps avoid occasional CPU memory spikes
         dataloader_pin_memory=True,
 
-        # 重要！要画验证曲线必须开启评估
+        # Important: must enable evaluation to plot validation curves
         eval_strategy="steps" if ds_tok_eval is not None else "no",
         eval_steps=args.save_steps if ds_tok_eval else None,
         per_device_eval_batch_size=args.batch_size,
@@ -780,28 +781,28 @@ def main():
         gen_cb.set_trainer(trainer)
     
     def safe_interrupt_handler(signum, frame):
-        print("\n\n>>> Ctrl+C 检测到，正在紧急保存当前模型... 请稍候...")
+        print("\n\n>>> Ctrl+C detected. Emergency-saving current model... Please wait...")
         try:
             trainer.save_model()
             trainer.save_state()
             plot_training_history(trainer.state.log_history, args.output_dir)
-            print(">>> 模型保存成功！")
+            print(">>> Model saved successfully!")
         except Exception as e:
-            print(f"保存时出错: {e}")
+            print(f"Error while saving: {e}")
         finally:
-            print("程序即将退出...")
+            print("Exiting program...")
             sys.exit(130)
 
     signal.signal(signal.SIGINT, safe_interrupt_handler)
     # =============================
 
-    print("训练开始... (可随时 Ctrl+C 安全中断并保存曲线)")
+    print("Training started... (press Ctrl+C at any time to safely interrupt and save curves)")
 
     try:
         trainer.train()
     finally:
-        # 无论正常结束还是异常，都尝试保存 & 绘图
-        print("\n训练结束/中断，最终保存模型与绘制曲线...")
+        # Whether training finishes normally or is interrupted, try to save & plot
+        print("\nTraining finished/interrupted. Performing final model save and plotting curves...")
         trainer.save_model()
         trainer.save_state()
         plot_training_history(trainer.state.log_history, args.output_dir)
