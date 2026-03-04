@@ -59,7 +59,7 @@ The system requires loading two independent LoRA fine-tuned models to drive the 
 The system is specifically designed for a custom dataset (based on `bs140513_032310.csv`) and requires the following strict processing steps before it can be used by the agents:
 
 **Step 1: Obtain and Manually Split the Data**
-1. Obtain the original `bs140513_032310.csv` dataset file.
+1. Obtain the original `bs140513_032310.csv` dataset file (from the [BankSim](https://www.kaggle.com/datasets/ealaxi/banksim1/data) dataset).
 2. Manually split the CSV file into two separate files:
    - `new_train.csv`: Historical data used as training/context, from which the `FeatureAgent` extracts customer behavioral features.
    - `new_test.csv`: Contains the test transactions for the system to predict and evaluate.
@@ -153,5 +153,6 @@ If you need to re-train the LoRA adapters, you may reference the following comma
   --grad_accum 32 `
   --eval_file .\training\data\sft_analyst_valid.jsonl
 ```
+
 
 
