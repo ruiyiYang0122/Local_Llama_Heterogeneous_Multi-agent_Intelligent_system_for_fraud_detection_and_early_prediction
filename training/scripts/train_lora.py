@@ -73,7 +73,7 @@ def plot_training_history(log_history, output_dir):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base_model", type=str, default="Qwen/Qwen2.5-1.5B-Instruct") # 确认你的模型路径
+    parser.add_argument("--base_model", type=str, default="Qwen/Qwen2.5-1.5B-Instruct")
     # parser.add_argument("--base_model", type=str, default="meta-llama/Meta-Llama-3-70B-Instruct")
     parser.add_argument("--train_file", type=str, default="training/data/sft_skeptic_train.jsonl")
     parser.add_argument("--eval_file", type=str, default="training/data/sft_skeptic_valid.jsonl")
@@ -246,3 +246,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
