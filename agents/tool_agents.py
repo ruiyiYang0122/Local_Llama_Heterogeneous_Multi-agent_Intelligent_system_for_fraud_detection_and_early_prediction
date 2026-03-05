@@ -96,7 +96,7 @@ class FeatureAgent(BaseAgent):
                     # --- FIX: Generate new evidence ---
                     #contextual_evidence['avg_transaction_amt_for_customer'] = round(customer_history['amount'].mean(), 2)
                     amt = pd.to_numeric(customer_history["amount"], errors="coerce").astype("float64")
-                    amt = amt[np.isfinite(amt)]  # 过滤 NaN/inf/-inf
+                    amt = amt[np.isfinite(amt)] 
                     contextual_evidence["avg_transaction_amt_for_customer"] = round(float(amt.mean()), 2) if len(amt) else 0.0
 
                     contextual_evidence['total_past_transactions_for_customer'] = len(customer_history)
@@ -141,3 +141,4 @@ class FeatureAgent(BaseAgent):
         except Exception as e:
             self.log(f"An unexpected error occurred during analysis: {e}")
             raise e
+
