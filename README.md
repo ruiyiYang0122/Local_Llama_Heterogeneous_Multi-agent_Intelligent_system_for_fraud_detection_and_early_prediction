@@ -9,6 +9,7 @@ This project implements a Heterogeneous Multi-Agent System (MAS) for analyzing f
 ---
 
 ## Project Structure
+```
 .
 ├── agents/                           # Agent modules: logic for different system roles
 │   ├── __init__.py
@@ -46,7 +47,7 @@ This project implements a Heterogeneous Multi-Agent System (MAS) for analyzing f
 ├── preprocess.py                     # Data cleaning and sampling script
 ├── README.md                         # Project documentation
 └── requirements.txt                  # Project dependencies
-
+```
 ---
 
 ## Setup and Installation
@@ -276,6 +277,7 @@ If you need to re-train the LoRA adapters, you may reference the following comma
   --grad_accum 32 `
   --eval_file .\training\data\sft_analyst_valid.jsonl
 ```
+
 
 
 
