@@ -6,14 +6,46 @@
 
 This project implements a Heterogeneous Multi-Agent System (MAS) for analyzing financial transactions to detect fraud. The system uses a "debate" framework where different AI agents collaborate to analyze a transaction, challenge initial findings, and reach a synthesized conclusion.
 
-**Major Updates:**
-1. **Streamlined Operation Mode:** This version is optimized exclusively for local privacy, offline execution, and **Batch Evaluation**. The previous interactive Web Demo (`app.py`) has been deprecated.
-2. **Model Upgrades:** The core engine has been replaced from Llama-Pro to `Meta-Llama-3-8B-Instruct` (or lightweight Qwen models). The agent roles (Analyst and Skeptic) have been deeply fine-tuned using domain-specific LoRA adapters.
-3. **Performance Improvements:** The fine-tuned models are quantized to the `Q4_K_M` (4-bit) format, which significantly reduces the memory footprint (approx. 4,684 MiB). During testing, this approach achieved a robust 78.00% accuracy and an 0.8151 F1-Score.
+---
 
-The system is "heterogeneous" because it combines:
-- **Tool-based Agents (`FeatureAgent`):** Responsible for data loading, retrieval, and feature engineering from historical data.
-- **Local LLM-based Agents (`AnalystAgent`, `SkepticAgent`):** Use locally loaded GGUF models for reasoning, hypothesis generation, critique, and decision-making.
+## Project Structure
+.
+├── agents/                           # Agent modules: logic for different system roles
+│   ├── __init__.py
+│   ├── base_agent.py                 # Base class for all agents
+│   ├── llm_agents.py                 # LLM-based agents (Analyst, Skeptic)
+│   └── tool_agents.py                # Tool-based agents (FeatureAgent)
+├── data/                             # Data directory
+│   ├── new_test.csv                  # Original test data split from BankSim
+│   ├── test_sample.parquet           # Preprocessed test set for evaluation
+│   └── train_sample.parquet          # Preprocessed training set for SFT
+├── models/                           # Local GGUF models directory
+│   └── llama model source.txt        # Model source information
+├── results/                          # Evaluation results
+│   └── batch_prediction_results_with_dialogue (6).csv  # Sample batch prediction output
+├── training/                         # Model fine-tuning pipeline
+│   ├── data/                         # JSONL datasets for SFT
+│   │   ├── sft_analyst_train.jsonl
+│   │   ├── sft_analyst_valid.jsonl
+│   │   ├── sft_skeptic_train.jsonl
+│   │   └── sft_skeptic_valid.jsonl
+│   └── scripts/                      # Training and processing scripts
+│       ├── build_sft_dataset.py      # Script to generate SFT datasets from evidence
+│       ├── convert_to_guff.ipynb     # Notebook for GGUF conversion and quantization
+│       ├── merge-lora.ipynb          # Notebook for merging LoRA adapters with base model
+│       ├── train_lora.py             # Main LoRA fine-tuning script
+│       └── train_lora_kaggle_version.py # Kaggle-optimized training script
+├── utils/                            # Utility modules
+│   ├── __init__.py
+│   └── recorder.py                   # Dialogue recording and logging utility
+├── batch_predict.py                  # Standard batch evaluation script
+├── batch_predict2.0.py               # Advanced evaluation script with interrupt protection
+├── batch_prediction_results_with_dialogue.csv # Default output for batch evaluation
+├── latest output.csv                 # Latest processed transaction results
+├── main.py                           # System orchestration and logic entry point
+├── preprocess.py                     # Data cleaning and sampling script
+├── README.md                         # Project documentation
+└── requirements.txt                  # Project dependencies
 
 ---
 
@@ -244,6 +276,7 @@ If you need to re-train the LoRA adapters, you may reference the following comma
   --grad_accum 32 `
   --eval_file .\training\data\sft_analyst_valid.jsonl
 ```
+
 
 
 
