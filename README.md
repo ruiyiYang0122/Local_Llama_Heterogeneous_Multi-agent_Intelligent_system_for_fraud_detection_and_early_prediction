@@ -41,8 +41,6 @@ This project implements a Heterogeneous Multi-Agent System (MAS) for analyzing f
 │   └── recorder.py                   # Dialogue recording and logging utility
 ├── batch_predict.py                  # Standard batch evaluation script
 ├── batch_predict2.0.py               # Advanced evaluation script with interrupt protection
-├── batch_prediction_results_with_dialogue.csv # Default output for batch evaluation
-├── latest output.csv                 # Latest processed transaction results
 ├── main.py                           # System orchestration and logic entry point
 ├── preprocess.py                     # Data cleaning and sampling script
 ├── README.md                         # Project documentation
@@ -277,6 +275,7 @@ If you need to re-train the LoRA adapters, you may reference the following comma
   --grad_accum 32 `
   --eval_file .\training\data\sft_analyst_valid.jsonl
 ```
+
 
 
 
